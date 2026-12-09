@@ -17,6 +17,7 @@ import {
   type Directive,
   type Lead,
   type Message,
+  type Order,
   type ProductCard,
   type ReceiptReading,
   type Sender,
@@ -65,8 +66,9 @@ export async function receiveMessage(input: {
   voice: boolean;
   attachment?: Attachment;
   receipt?: ReceiptReading | null;
+  order?: Order;
 }): Promise<void> {
-  const { bid, cid, channel, messageId, text, voice, attachment, receipt } = input;
+  const { bid, cid, channel, messageId, text, voice, attachment, receipt, order } = input;
   // A receipt needs a human: the AI can't see the bank account, and receipts can be faked.
   const paymentCheck: Attention | null = attachment ? paymentAttention(receipt ?? null) : null;
   const conversationRef = refs.conversation(bid, cid);
@@ -83,6 +85,7 @@ export async function receiveMessage(input: {
       text,
       voice,
       ...(attachment ? { attachment, receipt: receipt ?? null } : {}),
+      ...(order ? { order } : {}),
       createdAt: now(),
     });
     if (conversation) {
@@ -90,6 +93,8 @@ export async function receiveMessage(input: {
         ...lastMessage("customer", text),
         turnSeq: seq,
         unread: FieldValue.increment(1),
+        // Sending a basket is as clear a buying signal as there is.
+        ...(order ? { order: { ...order, at: now() }, "lead.stage": "ready_to_buy" } : {}),
         // A file that isn't a readable receipt mustn't hide a real payment still to check.
         ...(paymentCheck && (receipt?.isReceipt || conversation.attention?.reason !== "payment")
           ? { attention: paymentCheck }
@@ -99,7 +104,8 @@ export async function receiveMessage(input: {
       tx.create(conversationRef, {
         channel,
         mode: "ai",
-        lead: EMPTY_LEAD,
+        lead: order ? { ...EMPTY_LEAD, stage: "ready_to_buy" } : EMPTY_LEAD,
+        ...(order ? { order: { ...order, at: now() } } : {}),
         attention: paymentCheck,
         turnSeq: seq,
         aiThinkingAt: null,

@@ -5,7 +5,8 @@ import { refs } from "@/lib/server/firebase";
 import { MAX_RECEIPT_BYTES, storeReceipt } from "@/lib/server/receipts";
 import { HttpError, requireUser, respond, safeId } from "@/lib/server/http";
 import { admitMessage, consumeAiCall } from "@/lib/server/limits";
-import type { Business, PublicBusiness, ReceiptReading } from "@/lib/types";
+import { priceBasket } from "@/lib/server/orders";
+import { basketSchema, type Business, type PublicBusiness, type ReceiptReading } from "@/lib/types";
 
 type Context = RouteContext<"/api/chat/[bid]">;
 
@@ -72,6 +73,19 @@ export function POST(request: Request, { params }: Context) {
         attachment,
         receipt,
       });
+      return;
+    }
+
+    const basket = form.get("order");
+    if (typeof basket === "string") {
+      let items: unknown;
+      try {
+        items = JSON.parse(basket);
+      } catch {
+        throw new HttpError(400, "Invalid request");
+      }
+      const { order, text: orderText } = await priceBasket(bid, basketSchema.parse(items));
+      await receiveMessage({ bid, cid, channel: "web", messageId: id, text: orderText, voice: false, order });
       return;
     }
 

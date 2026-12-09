@@ -9,7 +9,9 @@ import type { Message, PublicBusiness } from "@/lib/types";
 import { AttachmentView } from "@/components/attachment-view";
 import { PaymentCard } from "@/components/payment-card";
 import { ProductCards } from "@/components/product-cards";
+import { useBasket, type BasketLine } from "@/lib/client/basket";
 import { shrinkPhoto } from "@/lib/client/image";
+import { BasketBar, BasketSheet, MenuSheet } from "./basket";
 import { useRecorder } from "./use-recorder";
 
 type Sent = Pick<Message, "author" | "text" | "voice" | "products" | "payment" | "attachment"> & {
@@ -21,6 +23,8 @@ type Pending = {
   text: string;
   audio: Blob | null;
   file: { blob: Blob; name: string } | null;
+  /** A basket being sent as an order. Only ids and quantities go to the server, which prices it. */
+  order?: BasketLine[];
   error: string;
 };
 
@@ -36,6 +40,9 @@ export function Chat() {
   const [inFlight, setInFlight] = useState(0);
   const [text, setText] = useState("");
   const bottom = useRef<HTMLDivElement>(null);
+  const basket = useBasket(bid);
+  const [sheet, setSheet] = useState<"menu" | "basket" | null>(null);
+  const [orderError, setOrderError] = useState("");
 
   useEffect(() => {
     const { auth, db } = visitorClient();
@@ -90,11 +97,22 @@ export function Chat() {
       const form = new FormData();
       // Reusing the id on retry means a message can never be stored twice.
       form.set("id", message.id);
-      if (message.file) form.set("receipt", message.file.blob, message.file.name);
+      if (message.order) {
+        form.set("order", JSON.stringify(message.order.map((l) => ({ productId: l.id, qty: l.qty }))));
+      }
+      else if (message.file) form.set("receipt", message.file.blob, message.file.name);
       else if (message.audio) form.set("audio", message.audio, "voice-note");
       else form.set("text", message.text);
       await apiFetch(visitorClient().auth, `/api/chat/${bid}`, { method: "POST", form });
     } catch (error) {
+      // A refused order (e.g. something sold out) goes back to the basket to fix, not a retry.
+      if (message.order) {
+        setPending((list) => list.filter((p) => p.id !== message.id));
+        basket.restore(message.order);
+        setOrderError(errorText(error));
+        setSheet("basket");
+        return;
+      }
       setPending((list) =>
         list.map((p) => (p.id === message.id ? { ...p, error: errorText(error) } : p)),
       );
@@ -123,6 +141,23 @@ export function Chat() {
       text: isPdf ? "📎 Sending PDF…" : "📎 Sending photo…",
       audio: null,
       file: { blob, name: isPdf ? file.name : file.name.replace(/\.\w+$/, "") + ".jpg" },
+      error: "",
+    });
+  }
+
+  function sendOrder() {
+    if (!ready || basket.lines.length === 0) return;
+    setOrderError("");
+    setSheet(null);
+    const lines = basket.lines;
+    // Emptied now (the reply can take a few seconds); put back if the order is refused.
+    basket.clear();
+    deliver({
+      id: crypto.randomUUID(),
+      text: "🛒 Sending your order…",
+      audio: null,
+      file: null,
+      order: lines,
       error: "",
     });
   }
@@ -170,7 +205,9 @@ export function Chat() {
             ) : (
               <Bubble mine={m.author === "customer"} text={m.text} voice={m.voice} />
             )}
-            {m.products?.length ? <ProductCards products={m.products} /> : null}
+            {m.products?.length ? (
+              <ProductCards products={m.products} basket={basket} />
+            ) : null}
             {m.payment?.length ? <PaymentCard accounts={m.payment} /> : null}
           </div>
         ))}
@@ -191,7 +228,14 @@ export function Chat() {
         <div ref={bottom} />
       </div>
 
-      <form onSubmit={submit} className="space-y-1 border-t border-line p-3">
+      <form onSubmit={submit} className="space-y-2 border-t border-line p-3">
+        {!recorder.recording && (
+          <BasketBar
+            basket={basket}
+            onMenu={() => setSheet("menu")}
+            onBasket={() => setSheet("basket")}
+          />
+        )}
         {(recorder.error || fileError) && (
           <p role="alert" className="text-xs text-red-700">
             {recorder.error || fileError}
@@ -247,6 +291,23 @@ export function Chat() {
           </div>
         )}
       </form>
+      {sheet === "menu" && (
+        <MenuSheet
+          bid={bid}
+          basket={basket}
+          onClose={() => setSheet(null)}
+          onBasket={() => setSheet("basket")}
+        />
+      )}
+      {sheet === "basket" && (
+        <BasketSheet
+          basket={basket}
+          error={orderError}
+          onClose={() => setSheet(null)}
+          onMenu={() => setSheet("menu")}
+          onSend={sendOrder}
+        />
+      )}
     </main>
   );
 }

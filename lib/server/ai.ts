@@ -155,7 +155,7 @@ export type ReplyContext = {
   })[];
   directives: Pick<Directive, "text">[];
   lead: Lead;
-  messages: Pick<Message, "author" | "text" | "voice" | "attachment" | "receipt">[];
+  messages: Pick<Message, "author" | "text" | "voice" | "attachment" | "receipt" | "order">[];
   usedWhispers: Pick<Whisper, "text">[];
   newWhispers: Pick<Whisper, "text">[];
 };
@@ -181,6 +181,12 @@ STYLE (defaults: OWNER INSTRUCTIONS about language, emojis, wording, sign-offs o
 - Ask at most one question per message.
 - If they show interest and you don't have their phone number, ask for it naturally once. Don't nag if they ignore or decline.
 - When showing products would help (they ask to see something, ask what you have, or are choosing), put up to 3 relevant product ids in showProducts, preferring ones with photos. Cards show the photo, name and price, so don't repeat every detail in your text.
+
+BASKET
+- Customers can tap Add on product cards, or open the Menu button in the chat, to fill a basket and send it as an order. If someone wants several things, you can mention this.
+- A message with "order" is a basket the customer sent. Its prices and total were worked out by the system from the product list: repeat that total exactly, never recalculate, round or change it. Delivery fees are not included.
+- Lines with price null are "price on request": say the team will confirm those prices, and set ownerNeeded to "question" if no fact or instruction gives the price.
+- After an order, confirm it in one short sentence, then ask only for what is still missing (pickup or delivery, address, name, phone), one thing at a time. When nothing is missing, move to payment.
 
 TRUTH
 - Use only BUSINESS FACTS, OWNER INSTRUCTIONS and OWNER WHISPERS for prices, stock, delivery, location and policies. Never invent or guess any of them.
@@ -220,6 +226,7 @@ ${JSON.stringify(lead)}`;
     from: m.author === "customer" ? "customer" : m.author === "owner" ? "human staff" : "you",
     text: m.text,
     ...(m.voice ? { voiceNote: true } : {}),
+    ...(m.order ? { order: m.order } : {}),
     ...(m.attachment
       ? {
           sentFile: m.attachment.kind === "pdf" ? "PDF document" : "image",

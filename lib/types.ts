@@ -35,6 +35,35 @@ export type ProductCard = {
   imageUrl: string | null;
 };
 
+/** A product as customers see it on the chat's menu. */
+export type MenuItem = ProductCard & { category: string; details: string };
+
+/* -------------------------------------------------------------- Orders */
+
+export const MAX_ORDER_LINES = 30;
+export const MAX_ORDER_QTY = 99;
+
+/** What the chat sends: only ids and quantities. Names and prices come from the product list. */
+export const basketSchema = z
+  .array(
+    z.object({
+      productId: z.string().min(1).max(64),
+      qty: z.number().int().min(1).max(MAX_ORDER_QTY),
+    }),
+  )
+  .min(1, "Your basket is empty")
+  .max(MAX_ORDER_LINES, `A basket can hold up to ${MAX_ORDER_LINES} different items`);
+
+export type OrderLine = { productId: string; name: string; price: number | null; qty: number };
+/** A basket the customer sent, priced by the server. */
+export type Order = {
+  lines: OrderLine[];
+  /** Sum of priced lines, in naira. */
+  total: number;
+  /** Lines with no price ("price on request"), left out of the total. */
+  unpriced: number;
+};
+
 /** Add or update many products at once (catalogue import). With an id, it updates that one. */
 export const productBatchSchema = z.object({
   items: z
@@ -155,6 +184,8 @@ export type Conversation<T = unknown> = {
   lastAuthor: Author;
   lastMessageAt: T;
   unread: number;
+  /** The latest basket the customer sent. */
+  order?: Order & { at: T };
   /** Who last cleared a "check payment" flag, so the owner can see it was done. */
   paymentChecked?: { by: Sender; detail: string; at: T };
   createdAt: T;
@@ -173,6 +204,8 @@ export type Message<T = unknown> = {
   attachment?: Attachment;
   /** What the AI read on a receipt. What the customer claims, not proof of payment. */
   receipt?: ReceiptReading | null;
+  /** A basket the customer sent from the chat. */
+  order?: Order;
   /** Team member who sent an owner-side message. */
   by?: Sender;
   createdAt: T;

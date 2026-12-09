@@ -180,6 +180,34 @@ export function Thread({
             </div>
           ))}
         </dl>
+        {conversation.order && (
+          <>
+            <h2 className="mt-6 text-xs font-bold uppercase tracking-wider text-brand">Order</h2>
+            <ul className="mt-2 space-y-1 text-sm">
+              {conversation.order.lines.map((line) => (
+                <li key={line.productId} className="flex justify-between gap-2">
+                  <span>
+                    {line.qty} × {line.name}
+                  </span>
+                  <span className="shrink-0 text-neutral-600">
+                    {line.price === null ? "on request" : formatPrice(line.price * line.qty)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 flex justify-between border-t border-line pt-2 text-sm font-bold">
+              <span>Total</span>
+              <span>
+                {formatPrice(conversation.order.total)}
+                {conversation.order.unpriced ? " +" : ""}
+              </span>
+            </p>
+            <p className="mt-1 text-xs text-neutral-500">
+              From the product list{conversation.order.at ? `, ${timeLabel(conversation.order.at)}` : ""}.
+              Delivery not included.
+            </p>
+          </>
+        )}
       </aside>
     </div>
   );

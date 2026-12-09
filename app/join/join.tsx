@@ -60,17 +60,56 @@ export function Join() {
     router.replace("/inbox");
   }
 
-  /** Emails a confirmation link that brings them back to this page. */
+  /**
+   * Emails a confirmation link. Sent once, with no "return to this page" address: that needs the
+   * site listed in Firebase, and a refused first try plus an instant retry trips Firebase's
+   * sending limit. This page notices by itself when they come back confirmed.
+   */
   async function sendConfirmation(account: User) {
     try {
-      await sendEmailVerification(account, { url: window.location.href });
-    } catch (cause) {
-      // This site's address isn't on Firebase's allowed list: send a plain link instead.
-      if ((cause as { code?: string }).code !== "auth/unauthorized-continue-uri") throw cause;
       await sendEmailVerification(account);
+    } catch (cause) {
+      if ((cause as { code?: string }).code === "auth/too-many-requests") {
+        throw new Error(
+          "Firebase only sends a few of these emails at a time. Wait a minute, then ask for the email again below.",
+        );
+      }
+      throw cause;
     }
     setSentTo(account.email ?? "");
   }
+
+  // When they come back to this tab after clicking the email link, carry on without a button press.
+  useEffect(() => {
+    if (!sentTo || confirmed) return;
+    let checking = false;
+    const check = async () => {
+      const account = ownerClient().auth.currentUser;
+      if (checking || document.visibilityState !== "visible" || !account) return;
+      checking = true;
+      try {
+        await account.reload();
+        if (account.emailVerified) {
+          setConfirmed(true);
+          setBusy(true);
+          await join();
+        }
+      } catch (cause) {
+        setError(authError(cause));
+        setBusy(false);
+      } finally {
+        checking = false;
+      }
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
+    // join only reads the token and router, which don't change while this page is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sentTo, confirmed]);
 
   async function checkConfirmed() {
     const account = ownerClient().auth.currentUser;
@@ -117,8 +156,8 @@ export function Join() {
       }
       if (account.emailVerified) await join();
       else {
-        await sendConfirmation(account);
-        setBusy(false);
+        // The login exists now; if the email can't go yet, they can ask again from this page.
+        await sendConfirmation(account).finally(() => setBusy(false));
       }
     });
   }
@@ -160,7 +199,7 @@ export function Join() {
           <div className="space-y-3">
             <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
               {sentTo
-                ? `We've emailed a confirmation link to ${sentTo}. Open it (check spam too), then come back and press the button below.`
+                ? `We've emailed a confirmation link to ${sentTo}. Open it (check spam too), then come back to this page. It carries on by itself.`
                 : `Confirm ${invite.email} is yours before joining. We'll email you a link.`}
             </p>
             {sentTo ? (
