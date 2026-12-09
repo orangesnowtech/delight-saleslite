@@ -1,0 +1,73 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Every write goes through the server (Admin SDK, which bypasses these rules),
+// where input is validated. Browsers only ever READ, so all writes are denied
+// and no field validators are needed here.
+//
+// owners/{uid}                 { businessId }
+// businesses/{bid}             { ownerUid, name, catalogue, FAQs, settings... }
+//   directives/{id}            standing instructions from the owner
+//   contacts/{id}              captured leads (PII)
+//   usage/{day}                daily AI call counter (server only)
+//   conversations/{cid}        lead details, AI/human mode (PII)
+//     messages/{id}            what the customer sees
+//     whispers/{id}            private owner -> AI notes, NEVER customer-visible
+// rateLimits/{id}              server only
+//
+// Web chat conversation ids are always "web_" + the visitor's auth uid.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function ownsBusiness(bid) {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/businesses/$(bid)).data.ownerUid == request.auth.uid;
+    }
+
+    function isWebVisitor(cid) {
+      return isAuthenticated() && cid == 'web_' + request.auth.uid;
+    }
+
+    match /owners/{uid} {
+      allow get: if isOwner(uid);
+    }
+
+    match /businesses/{bid} {
+      allow get: if isOwner(resource.data.ownerUid);
+
+      match /directives/{id} {
+        allow read: if ownsBusiness(bid);
+      }
+
+      match /contacts/{id} {
+        allow read: if ownsBusiness(bid);
+      }
+
+      match /conversations/{cid} {
+        allow read: if ownsBusiness(bid);
+
+        match /messages/{id} {
+          allow read: if isWebVisitor(cid) || ownsBusiness(bid);
+        }
+
+        match /whispers/{id} {
+          allow read: if ownsBusiness(bid);
+        }
+      }
+    }
+
+    // Everything else, and every write, is denied by default.
+  }
+}

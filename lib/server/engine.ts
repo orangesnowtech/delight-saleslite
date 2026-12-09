@@ -1,0 +1,296 @@
+import "server-only";
+import {
+  FieldValue,
+  type DocumentData,
+  type Transaction,
+  type UpdateData,
+} from "firebase-admin/firestore";
+import type {
+  Attention,
+  Author,
+  Business,
+  Channel,
+  Contact,
+  Conversation,
+  Directive,
+  Lead,
+  Message,
+  Whisper,
+} from "@/lib/types";
+import { generateReply, type AiReply } from "./ai";
+import { deliver } from "./channels";
+import { db, refs } from "./firebase";
+import { HttpError } from "./http";
+import { consumeAiCall } from "./limits";
+import { customerGavePhone, normalisePhone } from "./phone";
+
+/** Customers often send several short messages in a row; wait and answer them together. */
+const DEBOUNCE_MS = 1500;
+const HISTORY = 40;
+
+const now = () => FieldValue.serverTimestamp();
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const EMPTY_LEAD: Lead = {
+  name: null,
+  phone: null,
+  stage: "browsing",
+  interest: null,
+  language: null,
+  summary: null,
+};
+
+const lastMessage = (author: Author, text: string) => ({
+  lastText: text.slice(0, 140),
+  lastAuthor: author,
+  lastMessageAt: now(),
+});
+
+/**
+ * Entry point for every channel: store the customer's message, then let the AI answer.
+ * messageId makes retries and webhook redeliveries safe.
+ */
+export async function receiveMessage(input: {
+  bid: string;
+  cid: string;
+  channel: Channel;
+  messageId: string;
+  text: string;
+  voice: boolean;
+}): Promise<void> {
+  const { bid, cid, channel, messageId, text, voice } = input;
+  const conversationRef = refs.conversation(bid, cid);
+  const messageRef = refs.messages(bid, cid).doc(messageId);
+
+  const turnSeq = await db().runTransaction(async (tx) => {
+    const [conversationDoc, messageDoc] = await tx.getAll(conversationRef, messageRef);
+    if (messageDoc.exists) return null;
+    const conversation = conversationDoc.data() as Conversation | undefined;
+    const seq = (conversation?.turnSeq ?? 0) + 1;
+
+    tx.create(messageRef, { author: "customer", text, voice, createdAt: now() });
+    if (conversation) {
+      tx.update(conversationRef, {
+        ...lastMessage("customer", text),
+        turnSeq: seq,
+        unread: FieldValue.increment(1),
+      });
+    } else {
+      tx.create(conversationRef, {
+        channel,
+        mode: "ai",
+        lead: EMPTY_LEAD,
+        attention: null,
+        turnSeq: seq,
+        aiThinkingAt: null,
+        unread: 1,
+        createdAt: now(),
+        ...lastMessage("customer", text),
+      });
+    }
+    return seq;
+  });
+
+  if (turnSeq !== null) await runTurn(bid, cid, turnSeq, DEBOUNCE_MS);
+}
+
+/**
+ * One AI reply. It is written only if, at commit time, nothing newer has arrived and the owner
+ * hasn't taken over, so a takeover mid-generation always wins.
+ */
+async function runTurn(bid: string, cid: string, turnSeq: number, delay = 0): Promise<void> {
+  if (delay) await sleep(delay);
+  const conversationRef = refs.conversation(bid, cid);
+  const isCurrent = (c: Conversation) => c.turnSeq === turnSeq && c.mode === "ai";
+
+  const flag = (attention: Attention) =>
+    db().runTransaction(async (tx) => {
+      const conversation = (await tx.get(conversationRef)).data() as Conversation;
+      if (!isCurrent(conversation)) return;
+      tx.update(conversationRef, { attention, aiThinkingAt: null });
+    });
+
+  try {
+    const conversation = (await conversationRef.get()).data() as Conversation;
+    if (!isCurrent(conversation)) return;
+
+    const business = (await refs.business(bid).get()).data() as Business;
+    if (!business.assistantOn) {
+      await flag({ reason: "off", detail: "Your assistant is switched off, so nobody has replied." });
+      return;
+    }
+    if (!(await consumeAiCall(bid))) {
+      await flag({ reason: "limit", detail: "Today's AI limit is used up. Take over to reply." });
+      return;
+    }
+
+    await conversationRef.update({ aiThinkingAt: now() });
+    const [messageDocs, whisperDocs, directiveDocs] = await Promise.all([
+      refs.messages(bid, cid).orderBy("createdAt").limitToLast(HISTORY).get(),
+      refs.whispers(bid, cid).orderBy("createdAt").limitToLast(20).get(),
+      refs.directives(bid).orderBy("createdAt").limitToLast(50).get(),
+    ]);
+    const messages = messageDocs.docs.map((d) => d.data() as Message);
+    const whispers = whisperDocs.docs.map((d) => ({ ref: d.ref, ...(d.data() as Whisper) }));
+    const pending = whispers.filter((w) => !w.used);
+
+    const result = await generateReply({
+      business,
+      directives: directiveDocs.docs.map((d) => d.data() as Directive),
+      lead: conversation.lead,
+      messages,
+      usedWhispers: whispers.filter((w) => w.used),
+      newWhispers: pending,
+    });
+
+    const customerTexts = messages.filter((m) => m.author === "customer").map((m) => m.text);
+    const sent = await db().runTransaction(async (tx) => {
+      const latest = (await tx.get(conversationRef)).data() as Conversation;
+      if (!isCurrent(latest)) return false;
+
+      const lead = mergeLead(latest.lead, result, customerTexts);
+      const contactRef = lead.phone ? refs.contacts(bid).doc(lead.phone.slice(1)) : null;
+      const contact = contactRef
+        ? ((await tx.get(contactRef)).data() as Contact | undefined)
+        : undefined;
+
+      tx.create(refs.messages(bid, cid).doc(), {
+        author: "ai",
+        text: result.reply,
+        voice: false,
+        createdAt: now(),
+      });
+      for (const whisper of pending) tx.update(whisper.ref, { used: true });
+      tx.update(conversationRef, {
+        ...lastMessage("ai", result.reply),
+        lead,
+        attention: nextAttention(latest.attention, result, pending.length > 0),
+        aiThinkingAt: null,
+      });
+      if (contactRef) {
+        tx.set(contactRef, {
+          phone: lead.phone,
+          // Anyone can type anyone's number, so never overwrite a name we already hold.
+          name: contact?.name ?? lead.name,
+          stage: lead.stage,
+          interest: lead.interest ?? contact?.interest ?? null,
+          language: lead.language,
+          channel: latest.channel,
+          firstSeenAt: contact?.firstSeenAt ?? now(),
+          lastSeenAt: now(),
+        });
+      }
+      return true;
+    });
+
+    if (sent) await deliver(conversation.channel, cid, result.reply);
+  } catch (error) {
+    console.error("AI turn failed", { bid, cid }, error);
+    await flag({ reason: "error", detail: "The AI could not reply. Take over to answer." });
+  }
+}
+
+function mergeLead(lead: Lead, result: AiReply, customerTexts: string[]): Lead {
+  const phone = result.customerPhone ? normalisePhone(result.customerPhone) : null;
+  return {
+    name: result.customerName?.slice(0, 80) ?? lead.name,
+    phone: phone && customerGavePhone(phone, customerTexts) ? phone : lead.phone,
+    stage: result.stage,
+    interest: result.interest?.slice(0, 160) ?? lead.interest,
+    language: result.language.slice(0, 40),
+    summary: result.summary.slice(0, 300),
+  };
+}
+
+function nextAttention(
+  current: Attention | null,
+  result: AiReply,
+  answeredByWhisper: boolean,
+): Attention | null {
+  if (result.ownerNeeded !== "no") {
+    return {
+      reason: result.ownerNeeded,
+      detail: (result.ownerQuestion ?? result.summary).slice(0, 300),
+    };
+  }
+  // An open question stays open until the owner deals with it, even if the chat moves on.
+  const stillOpen = current?.reason === "question" || current?.reason === "handoff";
+  return stillOpen && !answeredByWhisper ? current : null;
+}
+
+// --- Owner actions ---------------------------------------------------------
+
+async function updateConversation(
+  bid: string,
+  cid: string,
+  change: (conversation: Conversation, tx: Transaction) => UpdateData<DocumentData>,
+): Promise<Conversation> {
+  const ref = refs.conversation(bid, cid);
+  return db().runTransaction(async (tx) => {
+    const conversation = (await tx.get(ref)).data() as Conversation | undefined;
+    if (!conversation) throw new HttpError(404, "Conversation not found");
+    tx.update(ref, change(conversation, tx));
+    return conversation;
+  });
+}
+
+export async function whisper(
+  bid: string,
+  cid: string,
+  business: Business,
+  text: string,
+  remember: boolean,
+): Promise<void> {
+  if (!business.assistantOn) {
+    throw new HttpError(409, "Your assistant is switched off. Switch it on in Setup to whisper.");
+  }
+  const before = await updateConversation(bid, cid, (conversation, tx) => {
+    if (conversation.mode !== "ai") {
+      throw new HttpError(409, "You've taken over this chat. Hand it back to whisper to the AI.");
+    }
+    tx.create(refs.whispers(bid, cid).doc(), { text, used: false, createdAt: now() });
+    if (remember) tx.create(refs.directives(bid).doc(), { text, createdAt: now() });
+    return { turnSeq: conversation.turnSeq + 1 };
+  });
+  await runTurn(bid, cid, before.turnSeq + 1);
+}
+
+export async function takeOver(bid: string, cid: string): Promise<void> {
+  await updateConversation(bid, cid, () => ({
+    mode: "human",
+    attention: null,
+    aiThinkingAt: null,
+    unread: 0,
+  }));
+}
+
+export async function handBack(bid: string, cid: string): Promise<void> {
+  const before = await updateConversation(bid, cid, (conversation) => {
+    if (conversation.mode !== "human") throw new HttpError(409, "The AI already has this chat.");
+    return { mode: "ai", turnSeq: conversation.turnSeq + 1 };
+  });
+  // Pick up straight away if the customer is still waiting for an answer.
+  if (before.lastAuthor === "customer") await runTurn(bid, cid, before.turnSeq + 1);
+}
+
+export async function sendAsOwner(bid: string, cid: string, text: string): Promise<void> {
+  const conversation = await updateConversation(bid, cid, (current, tx) => {
+    if (current.mode !== "human") throw new HttpError(409, "Take over the chat before replying.");
+    tx.create(refs.messages(bid, cid).doc(), {
+      author: "owner",
+      text,
+      voice: false,
+      createdAt: now(),
+    });
+    return lastMessage("owner", text);
+  });
+  await deliver(conversation.channel, cid, text);
+}
+
+export async function dismissAttention(bid: string, cid: string): Promise<void> {
+  await updateConversation(bid, cid, () => ({ attention: null }));
+}
+
+export async function markRead(bid: string, cid: string): Promise<void> {
+  await updateConversation(bid, cid, () => ({ unread: 0 }));
+}

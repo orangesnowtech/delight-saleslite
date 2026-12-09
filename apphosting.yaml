@@ -1,0 +1,37 @@
+# Firebase App Hosting settings (project delight-plus-saleslite, europe-west1).
+runConfig:
+  minInstances: 0
+  # Caps cost if the chat link is ever flooded; raise when real traffic needs it.
+  maxInstances: 10
+  concurrency: 80
+  cpu: 1
+  memoryMiB: 512
+
+env:
+  # Web app config. Public by design (it ships to every browser), so plain values are fine.
+  - variable: NEXT_PUBLIC_FIREBASE_API_KEY
+    value: AIzaSyCPsboEUXTTsyeKNWveU89lQr8ua5ft-MQ
+  - variable: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+    value: delight-plus-saleslite.firebaseapp.com
+  - variable: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+    value: delight-plus-saleslite
+  - variable: NEXT_PUBLIC_FIREBASE_APP_ID
+    value: 1:897818313854:web:75357ed7a054b28a6cc42f
+
+  - variable: GEMINI_MODEL
+    value: gemini-4-hydrogen
+    availability: [RUNTIME]
+  - variable: GEMINI_FALLBACK_MODEL
+    value: gemini-3.8-flash
+    availability: [RUNTIME]
+  - variable: DAILY_AI_LIMIT
+    value: "1000"
+    availability: [RUNTIME]
+
+  # Secrets live in Cloud Secret Manager (firebase apphosting:secrets:set <name>).
+  - variable: GEMINI_API_KEY
+    secret: geminiApiKey
+    availability: [RUNTIME]
+  - variable: SIGNUP_ACCESS_CODE
+    secret: signupAccessCode
+    availability: [RUNTIME]
