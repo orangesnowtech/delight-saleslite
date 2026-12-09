@@ -192,6 +192,29 @@ async function join(found: Found, uid: string, still: (member: TeamMember) => bo
   });
 }
 
+/**
+ * Invites created before the pendingInvites lookup existed have no entry there. Look through
+ * the businesses' teams instead (few businesses, so cheap), newest invite first.
+ */
+async function findOlderInvite(email: string): Promise<Pointer | undefined> {
+  const businesses = await db().collection("businesses").select().limit(500).get();
+  const found: { pointer: Pointer; at: number }[] = [];
+  await Promise.all(
+    businesses.docs.map(async (business) => {
+      const invites = await refs.team(business.id).where("email", "==", email).get();
+      for (const invite of invites.docs) {
+        const member = invite.data() as TeamMember<Timestamp>;
+        if (member.status !== "invited") continue;
+        found.push({
+          pointer: { businessId: business.id, inviteId: invite.id },
+          at: member.createdAt?.toMillis?.() ?? 0,
+        });
+      }
+    }),
+  );
+  return found.sort((a, b) => b.at - a.at)[0]?.pointer;
+}
+
 export type PendingResult =
   | { status: "none" }
   | { status: "joined" | "unverified" | "expired"; business: string };
@@ -202,7 +225,9 @@ export type PendingResult =
  */
 export async function joinPending(user: User): Promise<PendingResult> {
   if (!user.email) return { status: "none" };
-  const pointer = (await pointerFor(user.email).get()).data() as Pointer | undefined;
+  const pointer =
+    ((await pointerFor(user.email).get()).data() as Pointer | undefined) ??
+    (await findOlderInvite(user.email.toLowerCase()));
   if (!pointer) return { status: "none" };
   const ref = refs.team(pointer.businessId).doc(pointer.inviteId);
   const [memberDoc, businessDoc] = await Promise.all([ref.get(), refs.business(pointer.businessId).get()]);
