@@ -10,6 +10,7 @@ import { useLiveList, type WithId } from "@/lib/client/live";
 import { ownerApi, useOwner } from "@/lib/client/owner";
 import { formatPrice } from "@/lib/money";
 import {
+  can,
   MAX_PRODUCTS,
   productSchema,
   type ExtractedProduct,
@@ -31,7 +32,9 @@ async function uploadPhoto(bid: string, pid: string, file: File) {
 }
 
 export function Products() {
-  const { bid } = useOwner();
+  const { bid, role } = useOwner();
+  // Staff only mark things in or out of stock.
+  const canEdit = can(role, "editProducts");
   const products = useLiveList<Product<Timestamp>>(`businesses/${bid}/products`, "name", MAX_PRODUCTS);
   const [editing, setEditing] = useState<Stored | "new" | null>(null);
   const [imported, setImported] = useState<{ found: ExtractedProduct[]; source: string } | null>(null);
@@ -72,7 +75,12 @@ export function Products() {
         who want to see something.
       </PageHeader>
 
-      {imported ? (
+      {!canEdit ? (
+        <p className="rounded-lg bg-panel px-3 py-2 text-sm text-neutral-600">
+          You can mark products in or out of stock. Ask a supervisor or the owner to change prices
+          or add products.
+        </p>
+      ) : imported ? (
         <ProductReview
           bid={bid}
           found={imported.found}
@@ -100,9 +108,11 @@ export function Products() {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={() => setEditing("new")} disabled={all.length >= MAX_PRODUCTS}>
-          Add a product
-        </Button>
+        {canEdit && (
+          <Button onClick={() => setEditing("new")} disabled={all.length >= MAX_PRODUCTS}>
+            Add a product
+          </Button>
+        )}
         {all.length > 0 && (
           <input
             type="search"
@@ -136,7 +146,7 @@ export function Products() {
                   key={product.id}
                   bid={bid}
                   product={product}
-                  onEdit={() => setEditing(product)}
+                  onEdit={canEdit ? () => setEditing(product) : null}
                 />
               ))}
             </ul>
@@ -173,7 +183,15 @@ function Thumbnail({ url, name, size }: { url: string | null; name: string; size
   );
 }
 
-function ProductRow({ bid, product, onEdit }: { bid: string; product: Stored; onEdit: () => void }) {
+function ProductRow({
+  bid,
+  product,
+  onEdit,
+}: {
+  bid: string;
+  product: Stored;
+  onEdit: (() => void) | null;
+}) {
   const [busy, setBusy] = useState(false);
 
   async function toggleStock() {
@@ -197,8 +215,13 @@ function ProductRow({ bid, product, onEdit }: { bid: string; product: Stored; on
   return (
     <li className="flex items-center gap-3 p-3">
       <Thumbnail url={product.imageUrl} name={product.name} size={56} />
-      <button type="button" onClick={onEdit} className="min-w-0 flex-1 text-left">
-        <span className="block font-semibold hover:text-brand">{product.name}</span>
+      <button
+        type="button"
+        onClick={onEdit ?? undefined}
+        disabled={!onEdit}
+        className="min-w-0 flex-1 text-left"
+      >
+        <span className={`block font-semibold ${onEdit ? "hover:text-brand" : ""}`}>{product.name}</span>
         <span className="block text-sm">{formatPrice(product.price)}</span>
         {product.details && (
           <span className="line-clamp-1 block text-xs text-neutral-500">{product.details}</span>
@@ -216,9 +239,11 @@ function ProductRow({ bid, product, onEdit }: { bid: string; product: Stored; on
           {product.available ? "In stock" : "Out of stock"}
         </span>
       </label>
-      <Button variant="outline" onClick={onEdit} className="shrink-0">
-        Edit
-      </Button>
+      {onEdit && (
+        <Button variant="outline" onClick={onEdit} className="shrink-0">
+          Edit
+        </Button>
+      )}
     </li>
   );
 }

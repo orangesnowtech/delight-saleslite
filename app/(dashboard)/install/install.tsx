@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { Button, PageHeader } from "@/components/ui";
+import { PageHeader } from "@/components/ui";
 import { useOwner } from "@/lib/client/owner";
+import { Copyable } from "@/components/copyable";
 
 export function Install() {
   const { bid } = useOwner();
@@ -38,23 +38,3 @@ export function Install() {
   );
 }
 
-function Copyable({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="flex items-center gap-2">
-      <code className="min-w-0 flex-1 select-all break-all rounded-lg bg-panel px-3 py-2 text-xs">
-        {text}
-      </code>
-      <Button
-        variant="outline"
-        onClick={async () => {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        }}
-      >
-        {copied ? "Copied" : "Copy"}
-      </Button>
-    </div>
-  );
-}

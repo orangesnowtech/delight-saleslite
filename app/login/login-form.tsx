@@ -11,7 +11,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { PasswordInput } from "@/components/password-input";
 import { Button, ErrorNote, Field, inputClass, Logo } from "@/components/ui";
-import { ownerClient } from "@/lib/client/firebase";
+import { errorText, ownerClient } from "@/lib/client/firebase";
 import { useUser } from "@/lib/client/owner";
 
 const MESSAGES: Record<string, string> = {
@@ -24,6 +24,15 @@ const MESSAGES: Record<string, string> = {
   "auth/too-many-requests": "Too many attempts. Wait a few minutes and try again.",
   "auth/network-request-failed": "No connection. Check your internet and try again.",
 };
+
+/** Plain-words message for a Firebase sign-in error. */
+export function authError(cause: unknown) {
+  if (cause instanceof FirebaseError) {
+    return MESSAGES[cause.code] ?? "Something went wrong. Please try again.";
+  }
+  // Our own API errors are already written for people.
+  return errorText(cause);
+}
 
 export function LoginForm() {
   const router = useRouter();
@@ -47,8 +56,7 @@ export function LoginForm() {
       await work();
     } catch (cause) {
       console.error(cause);
-      const code = cause instanceof FirebaseError ? cause.code : "";
-      setError(MESSAGES[code] ?? "Something went wrong. Please try again.");
+      setError(authError(cause));
     } finally {
       setBusy(false);
     }

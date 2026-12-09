@@ -19,6 +19,7 @@ import {
   type Message,
   type ProductCard,
   type ReceiptReading,
+  type Sender,
   type Whisper,
 } from "@/lib/types";
 import { generateReply, type AiReply } from "./ai";
@@ -300,6 +301,7 @@ export async function whisper(
   business: Business,
   text: string,
   remember: boolean,
+  by: Sender,
 ): Promise<void> {
   if (!business.assistantOn) {
     throw new HttpError(409, "Your assistant is switched off. Switch it on in Setup to whisper.");
@@ -308,8 +310,8 @@ export async function whisper(
     if (conversation.mode !== "ai") {
       throw new HttpError(409, "You've taken over this chat. Hand it back to whisper to the AI.");
     }
-    tx.create(refs.whispers(bid, cid).doc(), { text, used: false, createdAt: now() });
-    if (remember) tx.create(refs.directives(bid).doc(), { text, createdAt: now() });
+    tx.create(refs.whispers(bid, cid).doc(), { text, used: false, by, createdAt: now() });
+    if (remember) tx.create(refs.directives(bid).doc(), { text, by, createdAt: now() });
     return { turnSeq: conversation.turnSeq + 1 };
   });
   await runTurn(bid, cid, before.turnSeq + 1);
@@ -333,13 +335,14 @@ export async function handBack(bid: string, cid: string): Promise<void> {
   if (before.lastAuthor === "customer") await runTurn(bid, cid, before.turnSeq + 1);
 }
 
-export async function sendAsOwner(bid: string, cid: string, text: string): Promise<void> {
+export async function sendAsOwner(bid: string, cid: string, text: string, by: Sender): Promise<void> {
   const conversation = await updateConversation(bid, cid, (current, tx) => {
     if (current.mode !== "human") throw new HttpError(409, "Take over the chat before replying.");
     tx.create(refs.messages(bid, cid).doc(), {
       author: "owner",
       text,
       voice: false,
+      by,
       createdAt: now(),
     });
     return lastMessage("owner", text);
@@ -347,8 +350,14 @@ export async function sendAsOwner(bid: string, cid: string, text: string): Promi
   await deliver(conversation.channel, cid, text);
 }
 
-export async function dismissAttention(bid: string, cid: string): Promise<void> {
-  await updateConversation(bid, cid, () => ({ attention: null }));
+export async function dismissAttention(bid: string, cid: string, by: Sender): Promise<void> {
+  await updateConversation(bid, cid, (conversation) => ({
+    attention: null,
+    // Keep a record of who signed off a payment, so the owner can follow it up.
+    ...(conversation.attention?.reason === "payment"
+      ? { paymentChecked: { by, detail: conversation.attention.detail, at: now() } }
+      : {}),
+  }));
 }
 
 export async function markRead(bid: string, cid: string): Promise<void> {

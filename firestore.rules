@@ -8,8 +8,10 @@ rules_version = '2';
 // where input is validated. Browsers only ever READ, so all writes are denied
 // and no field validators are needed here.
 //
-// owners/{uid}                 { businessId }
+// owners/{uid}                 { businessId, role?, name? }  who someone works for:
+//                              the owner (no role) or a team member (supervisor/staff)
 // businesses/{bid}             { ownerUid, name, catalogue, FAQs, settings... }
+//   team/{id}                  invites and members (owner only: emails, invite hashes)
 //   directives/{id}            standing instructions from the owner
 //   contacts/{id}              captured leads (PII)
 //   usage/{day}                daily AI call counter (server only)
@@ -36,6 +38,19 @@ service cloud.firestore {
         get(/databases/$(database)/documents/businesses/$(bid)).data.ownerUid == request.auth.uid;
     }
 
+    // Owners and the team members they added. Removing someone deletes their owners/{uid}
+    // doc, which ends their access straight away. What each role may CHANGE is enforced by
+    // the server; here every member can read the business's inbox, products and contacts.
+    function isMember(bid) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/owners/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/owners/$(request.auth.uid)).data.businessId == bid;
+    }
+
+    function canRead(bid) {
+      return ownsBusiness(bid) || isMember(bid);
+    }
+
     function isWebVisitor(cid) {
       return isAuthenticated() && cid == 'web_' + request.auth.uid;
     }
@@ -45,30 +60,34 @@ service cloud.firestore {
     }
 
     match /businesses/{bid} {
-      allow get: if isOwner(resource.data.ownerUid);
+      allow get: if isOwner(resource.data.ownerUid) || isMember(bid);
 
-      match /directives/{id} {
+      match /team/{id} {
         allow read: if ownsBusiness(bid);
       }
 
+      match /directives/{id} {
+        allow read: if canRead(bid);
+      }
+
       match /contacts/{id} {
-        allow read: if ownsBusiness(bid);
+        allow read: if canRead(bid);
       }
 
       // Products are written only by the server (with photos in Storage).
       match /products/{id} {
-        allow read: if ownsBusiness(bid);
+        allow read: if canRead(bid);
       }
 
       match /conversations/{cid} {
-        allow read: if ownsBusiness(bid);
+        allow read: if canRead(bid);
 
         match /messages/{id} {
-          allow read: if isWebVisitor(cid) || ownsBusiness(bid);
+          allow read: if isWebVisitor(cid) || canRead(bid);
         }
 
         match /whispers/{id} {
-          allow read: if ownsBusiness(bid);
+          allow read: if canRead(bid);
         }
       }
     }

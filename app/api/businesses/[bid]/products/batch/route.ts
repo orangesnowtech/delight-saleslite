@@ -1,4 +1,4 @@
-import { readJson, requireOwner, respond } from "@/lib/server/http";
+import { readJson, requireMember, respond } from "@/lib/server/http";
 import { saveProducts } from "@/lib/server/products";
 import { productBatchSchema } from "@/lib/types";
 
@@ -6,7 +6,7 @@ import { productBatchSchema } from "@/lib/types";
 export function POST(request: Request, { params }: RouteContext<"/api/businesses/[bid]/products/batch">) {
   return respond(async () => {
     const { bid } = await params;
-    await requireOwner(request, bid);
+    await requireMember(request, bid, "editProducts");
     const { items } = await readJson(request, productBatchSchema);
     return saveProducts(bid, items);
   });

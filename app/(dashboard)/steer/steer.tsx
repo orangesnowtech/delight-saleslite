@@ -67,7 +67,10 @@ export function Steer() {
           <li key={directive.id} className="flex items-start gap-4 py-3">
             <div className="flex-1">
               <p className="break-words text-sm">{directive.text}</p>
-              <p className="text-xs text-neutral-500">{timeLabel(directive.createdAt)}</p>
+              <p className="text-xs text-neutral-500">
+                {timeLabel(directive.createdAt)}
+                {directive.by && ` · added by ${directive.by.name}`}
+              </p>
             </div>
             <Button
               variant="ghost"

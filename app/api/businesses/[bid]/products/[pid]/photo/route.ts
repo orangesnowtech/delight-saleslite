@@ -1,4 +1,4 @@
-import { requireOwner, respond, safeId } from "@/lib/server/http";
+import { requireMember, respond, safeId } from "@/lib/server/http";
 import { removePhoto, setPhoto } from "@/lib/server/products";
 import { readFile } from "@/lib/server/uploads";
 
@@ -10,7 +10,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 export function POST(request: Request, { params }: Context) {
   return respond(async () => {
     const { bid, pid } = await params;
-    await requireOwner(request, bid);
+    await requireMember(request, bid, "editProducts");
     const { data } = await readFile(request, {
       maxBytes: MAX_BYTES,
       allowed: (type) => type.startsWith("image/"),
@@ -23,7 +23,7 @@ export function POST(request: Request, { params }: Context) {
 export function DELETE(request: Request, { params }: Context) {
   return respond(async () => {
     const { bid, pid } = await params;
-    await requireOwner(request, bid);
+    await requireMember(request, bid, "editProducts");
     await removePhoto(bid, safeId(pid));
   });
 }

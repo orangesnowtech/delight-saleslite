@@ -32,6 +32,9 @@ const conversation = (bid: string, cid: string) =>
 export const refs = {
   business,
   conversation,
+  /** owners/{uid}: which business someone works for (owners and team members alike). */
+  membership: (uid: string) => db().collection("owners").doc(uid),
+  team: (bid: string) => business(bid).collection("team"),
   directives: (bid: string) => business(bid).collection("directives"),
   contacts: (bid: string) => business(bid).collection("contacts"),
   products: (bid: string) => business(bid).collection("products"),

@@ -33,7 +33,7 @@ const STAGE_STYLE: Record<Stage, string> = {
 };
 
 export function Inbox() {
-  const { bid, business } = useOwner();
+  const { bid, business, role } = useOwner();
   const { data, error } = useLiveList<Conversation<Timestamp>>(
     `businesses/${bid}/conversations`,
     "lastMessageAt",
@@ -53,7 +53,8 @@ export function Inbox() {
       >
         {!business.assistantOn && (
           <Link href="/setup" className="bg-brand px-4 py-2 text-sm font-semibold text-white">
-            Your AI is off and isn&apos;t replying. Fill in Setup and switch it on.
+            Your AI is off and isn&apos;t replying.{" "}
+            {role === "owner" ? "Fill in Setup and switch it on." : "Reply to customers yourself, or ask the owner to switch it on."}
           </Link>
         )}
         <div className="flex gap-1 overflow-x-auto border-b border-line p-2">
@@ -103,7 +104,7 @@ export function Inbox() {
                 </span>
                 <span className="mt-0.5 flex items-center gap-2">
                   <span className="min-w-0 flex-1 truncate text-sm text-neutral-600">
-                    {c.lastAuthor === "ai" ? "AI: " : c.lastAuthor === "owner" ? "You: " : ""}
+                    {c.lastAuthor === "ai" ? "AI: " : c.lastAuthor === "owner" ? "Team: " : ""}
                     {c.lastText}
                   </span>
                   {c.unread > 0 && c.id !== selectedId && (
@@ -122,7 +123,7 @@ export function Inbox() {
                     </span>
                   )}
                   {c.mode === "human" && (
-                    <span className="rounded bg-ink px-1.5 py-0.5 text-white">You&apos;re on</span>
+                    <span className="rounded bg-ink px-1.5 py-0.5 text-white">Team on it</span>
                   )}
                 </span>
               </button>

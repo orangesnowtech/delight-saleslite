@@ -11,11 +11,13 @@ import { errorText, ownerClient } from "@/lib/client/firebase";
 import { timeLabel, useLiveList, type WithId } from "@/lib/client/live";
 import { act, useOwner } from "@/lib/client/owner";
 import {
+  can,
   STAGE_LABEL,
   type Conversation,
   type ConversationAction,
   type Message,
   type ReceiptReading,
+  type Sender,
   type Whisper,
 } from "@/lib/types";
 
@@ -32,7 +34,10 @@ export function Thread({
   name: string;
   onBack: () => void;
 }) {
-  const { bid, business } = useOwner();
+  const { bid, business, uid, role } = useOwner();
+  // Older messages have no sender; they can only have come from the owner.
+  const who = (by: Sender | undefined) =>
+    by ? (by.uid === uid ? "You" : by.name) : role === "owner" ? "You" : "Owner";
   const path = `businesses/${bid}/conversations/${conversation.id}`;
   const messages = useLiveList<Message<Timestamp>>(`${path}/messages`, "createdAt", 200);
   const whispers = useLiveList<Whisper<Timestamp>>(`${path}/whispers`, "createdAt", 100);
@@ -90,7 +95,7 @@ export function Thread({
           <div className="min-w-0 flex-1">
             <h1 className="truncate font-bold">{name}</h1>
             <p className="truncate text-xs text-neutral-500">
-              {human ? "You have this chat. The AI is paused." : "The AI has this chat."}
+              {human ? "Your team has this chat. The AI is paused." : "The AI has this chat."}
             </p>
           </div>
           {human ? (
@@ -116,15 +121,22 @@ export function Thread({
               className="font-semibold underline"
               onClick={() => run({ action: "dismiss" })}
             >
-              Dismiss
+              {attention.reason === "payment" ? "Payment checked" : "Dismiss"}
             </button>
           </div>
+        )}
+        {conversation.paymentChecked && attention?.reason !== "payment" && (
+          <p className="bg-green-50 px-4 py-2 text-sm text-green-900">
+            <strong>✓ Payment checked by {who(conversation.paymentChecked.by)}</strong>
+            {conversation.paymentChecked.at && ` · ${timeLabel(conversation.paymentChecked.at)}`}
+            {receiptSummary(conversation.paymentChecked.detail)}
+          </p>
         )}
 
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-panel p-4" aria-live="polite">
           <ErrorNote>{messages.error ?? whispers.error}</ErrorNote>
           {entries.map((entry) => (
-            <Bubble key={entry.id} entry={entry} filesPath={`/api/businesses/${bid}/conversations/${conversation.id}/files`} />
+            <Bubble key={entry.id} entry={entry} who={who} filesPath={`/api/businesses/${bid}/conversations/${conversation.id}/files`} />
           ))}
           {thinking && <p className="text-right text-xs text-neutral-500">AI is replying…</p>}
           <div ref={bottom} />
@@ -147,11 +159,12 @@ export function Thread({
               label="Whisper to your AI"
               placeholder="Whisper to your AI. Only it sees this, e.g. “Yes, delivery to Ikeja is ₦3,000”"
               button="Whisper"
+              canRemember={can(role, "steer")}
               onSubmit={(text, remember) => run({ action: "whisper", text, remember })}
             />
           ) : (
             <p className="text-sm text-neutral-600">
-              Your AI is off. Take over to reply, or switch it on in Setup.
+              Your AI is off. Take over to reply{role === "owner" ? ", or switch it on in Setup" : ""}.
             </p>
           )}
         </div>
@@ -170,6 +183,12 @@ export function Thread({
       </aside>
     </div>
   );
+}
+
+/** "Payment proof received: says ₦4,600 from …. Check your bank app…" → ": ₦4,600 from …" */
+function receiptSummary(detail: string) {
+  const says = detail.match(/: says (.*?)\. Check your bank app/)?.[1];
+  return says ? `: ${says}` : "";
 }
 
 function ReceiptNote({ receipt }: { receipt: ReceiptReading | null | undefined }) {
@@ -203,12 +222,22 @@ function ReceiptNote({ receipt }: { receipt: ReceiptReading | null | undefined }
   );
 }
 
-function Bubble({ entry, filesPath }: { entry: Entry; filesPath: string }) {
+function Bubble({
+  entry,
+  who,
+  filesPath,
+}: {
+  entry: Entry;
+  who: (by: Sender | undefined) => string;
+  filesPath: string;
+}) {
   if (entry.kind === "whisper") {
+    const by = who(entry.by);
     return (
       <div className="ml-auto max-w-[80%] rounded-xl border border-dashed border-amber-400 bg-whisper px-3 py-2 text-sm">
         <p className="text-xs font-semibold text-amber-900">
-          Your whisper · {entry.used ? "used" : "waiting for AI"} · only you and the AI see this
+          {by === "You" ? "Your whisper" : `Whisper from ${by}`} ·{" "}
+          {entry.used ? "used" : "waiting for AI"} · only your team and the AI see this
         </p>
         <p className="whitespace-pre-wrap break-words">{entry.text}</p>
       </div>
@@ -246,7 +275,7 @@ function Bubble({ entry, filesPath }: { entry: Entry; filesPath: string }) {
         </div>
       ) : null}
       <p className={`mt-1 text-xs ${customer ? "text-neutral-500" : "text-white/70"}`}>
-        {customer ? "Customer" : entry.author === "ai" ? "AI" : "You"}
+        {customer ? "Customer" : entry.author === "ai" ? "AI" : who(entry.by)}
         {entry.voice && " · voice note"} · {timeLabel(entry.createdAt)}
       </p>
     </div>
@@ -258,12 +287,14 @@ function Composer({
   placeholder,
   button,
   whisper = false,
+  canRemember = false,
   onSubmit,
 }: {
   label: string;
   placeholder: string;
   button: string;
   whisper?: boolean;
+  canRemember?: boolean;
   onSubmit: (text: string, remember: boolean) => Promise<boolean>;
 }) {
   const [text, setText] = useState("");
@@ -307,7 +338,7 @@ function Composer({
           {button}
         </Button>
       </div>
-      {whisper && (
+      {whisper && canRemember && (
         <label className="flex items-center gap-2 text-xs text-neutral-600">
           <input
             type="checkbox"

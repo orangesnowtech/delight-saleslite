@@ -41,6 +41,14 @@ export async function updateProduct(bid: string, pid: string, input: ProductInpu
   }
 }
 
+export async function setAvailable(bid: string, pid: string, available: boolean) {
+  try {
+    await refs.products(bid).doc(pid).update({ available, updatedAt: FieldValue.serverTimestamp() });
+  } catch {
+    throw new HttpError(404, "That product no longer exists");
+  }
+}
+
 /** Import: items with an id update that product, the rest are added. */
 export async function saveProducts(
   bid: string,

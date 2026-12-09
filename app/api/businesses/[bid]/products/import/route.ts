@@ -1,5 +1,5 @@
 import { readCatalogue } from "@/lib/server/ai";
-import { HttpError, requireOwner, respond } from "@/lib/server/http";
+import { HttpError, requireMember, respond } from "@/lib/server/http";
 import { consumeAiCall } from "@/lib/server/limits";
 import { isDocument, readFile } from "@/lib/server/uploads";
 import type { ExtractedProduct } from "@/lib/types";
@@ -11,7 +11,7 @@ import type { ExtractedProduct } from "@/lib/types";
 export function POST(request: Request, { params }: RouteContext<"/api/businesses/[bid]/products/import">) {
   return respond(async (): Promise<{ products: ExtractedProduct[] }> => {
     const { bid } = await params;
-    await requireOwner(request, bid);
+    await requireMember(request, bid, "editProducts");
     const file = await readFile(request, { maxBytes: 15 * 1024 * 1024, allowed: isDocument });
     if (!(await consumeAiCall(bid))) {
       throw new HttpError(429, "You've reached today's AI limit. Try again tomorrow.");

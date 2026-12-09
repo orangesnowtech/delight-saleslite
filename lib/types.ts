@@ -155,6 +155,8 @@ export type Conversation<T = unknown> = {
   lastAuthor: Author;
   lastMessageAt: T;
   unread: number;
+  /** Who last cleared a "check payment" flag, so the owner can see it was done. */
+  paymentChecked?: { by: Sender; detail: string; at: T };
   createdAt: T;
 };
 
@@ -171,10 +173,13 @@ export type Message<T = unknown> = {
   attachment?: Attachment;
   /** What the AI read on a receipt. What the customer claims, not proof of payment. */
   receipt?: ReceiptReading | null;
+  /** Team member who sent an owner-side message. */
+  by?: Sender;
   createdAt: T;
 };
-export type Whisper<T = unknown> = { text: string; used: boolean; createdAt: T };
-export type Directive<T = unknown> = { text: string; createdAt: T };
+export type Whisper<T = unknown> = { text: string; used: boolean; by?: Sender; createdAt: T };
+export type Sender = { uid: string; name: string };
+export type Directive<T = unknown> = { text: string; by?: Sender; createdAt: T };
 export type Contact<T = unknown> = {
   phone: string;
   name: string | null;
@@ -248,3 +253,54 @@ export const questionnaireSchema = z.object({
 export type Questionnaire = z.infer<typeof questionnaireSchema>;
 
 export const catalogueSchema = z.object({ products: z.array(extractedProductSchema) });
+
+/* ---------------------------------------------------------------- Team */
+
+export const ROLES = ["owner", "supervisor", "staff"] as const;
+export type Role = (typeof ROLES)[number];
+export const ROLE_LABEL: Record<Role, string> = {
+  owner: "Owner",
+  supervisor: "Supervisor",
+  staff: "Staff",
+};
+
+/**
+ * What each role may do. The server checks these on every request; the dashboard only uses
+ * them to hide what someone can't use.
+ */
+export const CAN = {
+  /** Business details, bank accounts, locations, questionnaire, team. */
+  setup: ["owner"],
+  /** Standing instructions, including "remember this" on a whisper. */
+  steer: ["owner", "supervisor"],
+  /** Add, edit (prices too), delete, photos, menu upload. Everyone can mark in/out of stock. */
+  editProducts: ["owner", "supervisor"],
+} as const satisfies Record<string, readonly Role[]>;
+export const can = (role: Role, what: keyof typeof CAN) =>
+  (CAN[what] as readonly Role[]).includes(role);
+
+export const MAX_TEAM = 20;
+export const INVITE_DAYS = 7;
+
+/** owners/{uid}: which business a signed-in person works for. No role means the owner. */
+export type Membership = { businessId: string; role?: Role; name?: string };
+
+/** businesses/{bid}/team/{id}: an invite until accepted, then a member. */
+export type TeamMember<T = unknown> = {
+  name: string;
+  email: string;
+  role: Exclude<Role, "owner">;
+  status: "invited" | "active";
+  /** sha256 of the invite secret; removed once accepted. */
+  tokenHash?: string;
+  expiresAt?: T;
+  uid?: string;
+  createdAt: T;
+  joinedAt?: T;
+};
+
+export const inviteSchema = z.object({
+  name: text(60).min(1, "Add their name"),
+  email: z.string().trim().toLowerCase().email("That email address doesn't look right"),
+  role: z.enum(["supervisor", "staff"]),
+});
