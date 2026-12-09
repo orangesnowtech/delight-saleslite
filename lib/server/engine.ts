@@ -15,6 +15,7 @@ import type {
   Directive,
   Lead,
   Message,
+  ProductCard,
   Whisper,
 } from "@/lib/types";
 import { generateReply, type AiReply } from "./ai";
@@ -23,6 +24,7 @@ import { db, refs } from "./firebase";
 import { HttpError } from "./http";
 import { consumeAiCall } from "./limits";
 import { customerGavePhone, normalisePhone } from "./phone";
+import { listProducts } from "./products";
 
 /** Customers often send several short messages in a row; wait and answer them together. */
 const DEBOUNCE_MS = 1500;
@@ -125,10 +127,11 @@ async function runTurn(bid: string, cid: string, turnSeq: number, delay = 0): Pr
     }
 
     await conversationRef.update({ aiThinkingAt: now() });
-    const [messageDocs, whisperDocs, directiveDocs] = await Promise.all([
+    const [messageDocs, whisperDocs, directiveDocs, products] = await Promise.all([
       refs.messages(bid, cid).orderBy("createdAt").limitToLast(HISTORY).get(),
       refs.whispers(bid, cid).orderBy("createdAt").limitToLast(20).get(),
       refs.directives(bid).orderBy("createdAt").limitToLast(50).get(),
+      listProducts(bid),
     ]);
     const messages = messageDocs.docs.map((d) => d.data() as Message);
     const whispers = whisperDocs.docs.map((d) => ({ ref: d.ref, ...(d.data() as Whisper) }));
@@ -136,12 +139,20 @@ async function runTurn(bid: string, cid: string, turnSeq: number, delay = 0): Pr
 
     const result = await generateReply({
       business,
+      products,
       directives: directiveDocs.docs.map((d) => d.data() as Directive),
       lead: conversation.lead,
       messages,
       usedWhispers: whispers.filter((w) => w.used),
       newWhispers: pending,
     });
+
+    // Only real products, each once; the model only ever sees ids we gave it.
+    const cards: ProductCard[] = [...new Set(result.showProducts)]
+      .map((id) => products.find((p) => p.id === id))
+      .filter((p) => p !== undefined)
+      .slice(0, 3)
+      .map(({ id, name, price, imageUrl }) => ({ id, name, price, imageUrl }));
 
     const customerTexts = messages.filter((m) => m.author === "customer").map((m) => m.text);
     const sent = await db().runTransaction(async (tx) => {
@@ -158,6 +169,7 @@ async function runTurn(bid: string, cid: string, turnSeq: number, delay = 0): Pr
         author: "ai",
         text: result.reply,
         voice: false,
+        ...(cards.length ? { products: cards } : {}),
         createdAt: now(),
       });
       for (const whisper of pending) tx.update(whisper.ref, { used: true });

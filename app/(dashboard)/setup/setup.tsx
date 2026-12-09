@@ -1,16 +1,23 @@
 "use client";
 
+import type { Timestamp } from "firebase/firestore";
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Button, ErrorNote, Field, inputClass, PageHeader } from "@/components/ui";
 import { apiFetch, errorText, ownerClient } from "@/lib/client/firebase";
+import { useLiveList } from "@/lib/client/live";
 import { ownerApi, useOwner } from "@/lib/client/owner";
 import {
+  MAX_PRODUCTS,
+  defaultGreeting,
   settingsSchema,
+  type ExtractedProduct,
   type Faq,
   type Product,
   type Questionnaire,
   type Settings,
 } from "@/lib/types";
+import { ProductReview } from "../products/review";
 
 const DETAILS = [
   ["about", "What do you sell, and to whom?", "Phones and accessories, UK-used and brand new…", 1500],
@@ -35,7 +42,8 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 
 /**
  * Fills the form from a questionnaire without losing anything: answered fields replace
- * what's there, products and questions are matched by name and updated or added.
+ * what's there, questions are matched by wording and updated or added.
+ * Products and instructions are reviewed separately, since they save elsewhere.
  */
 function applyQuestionnaire(form: Settings, q: Questionnaire) {
   const next: Settings = { ...form };
@@ -50,14 +58,10 @@ function applyQuestionnaire(form: Settings, q: Questionnaire) {
     next.tone = q.tone;
     filled.push("tone");
   }
-
-  const products = [...form.products];
-  for (const item of q.products) {
-    const index = products.findIndex((p) => sameName(p.name, item.name));
-    if (index >= 0) products[index] = { ...products[index], ...item };
-    else products.push({ id: crypto.randomUUID(), ...item });
+  // The greeting made at sign-up names the business; follow a rename unless it was customised.
+  if (!q.greeting && q.name && form.greeting === defaultGreeting(form.name)) {
+    next.greeting = defaultGreeting(q.name);
   }
-  next.products = products.slice(0, 200);
 
   const faqs = [...form.faqs];
   for (const item of q.faqs) {
@@ -70,10 +74,85 @@ function applyQuestionnaire(form: Settings, q: Questionnaire) {
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const parts = [
     ...(filled.length ? [filled.join(", ")] : []),
-    ...(q.products.length ? [count(q.products.length, "product")] : []),
     ...(q.faqs.length ? [count(q.faqs.length, "question")] : []),
   ];
   return { next, summary: parts.join("; ") };
+}
+
+/** Rules from the questionnaire, ticked by the owner and added to Steer. */
+function InstructionReview({
+  bid,
+  items,
+  onDone,
+}: {
+  bid: string;
+  items: string[];
+  onDone: (message: string) => void;
+}) {
+  const [picked, setPicked] = useState(() => new Set(items.map((_, i) => i)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function add() {
+    setBusy(true);
+    setError("");
+    let added = 0;
+    try {
+      // One at a time keeps them in the questionnaire's order.
+      for (const i of [...picked].sort((a, b) => a - b)) {
+        await ownerApi("POST", `/api/businesses/${bid}/directives`, { text: items[i] });
+        added++;
+      }
+      onDone(`Added ${added} instruction${added === 1 ? "" : "s"}. See them on the Steer page.`);
+    } catch (cause) {
+      setError(`Added ${added}, then: ${errorText(cause)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-xl border border-line bg-white p-4">
+      <div>
+        <h2 className="font-bold">Instructions for your AI</h2>
+        <p className="text-sm text-neutral-600">
+          The questionnaire also says how the AI should behave. Tick the ones to keep; they go on
+          the Steer page, where you can change or remove them any time.
+        </p>
+      </div>
+      <ul className="space-y-1">
+        {items.map((text, i) => (
+          <li key={i}>
+            <label className="flex cursor-pointer items-start gap-3 rounded-lg p-2 hover:bg-panel">
+              <input
+                type="checkbox"
+                className="mt-1 size-4 accent-brand"
+                checked={picked.has(i)}
+                onChange={() =>
+                  setPicked((current) => {
+                    const next = new Set(current);
+                    if (next.has(i)) next.delete(i);
+                    else next.add(i);
+                    return next;
+                  })
+                }
+              />
+              <span className="text-sm">{text}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <ErrorNote>{error}</ErrorNote>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={add} disabled={busy || picked.size === 0}>
+          {busy ? "Adding…" : `Add ${picked.size} instruction${picked.size === 1 ? "" : "s"}`}
+        </Button>
+        <Button variant="ghost" disabled={busy} onClick={() => onDone("")}>
+          Skip
+        </Button>
+      </div>
+    </section>
+  );
 }
 
 function QuestionnaireUpload({ bid, onRead }: { bid: string; onRead: (q: Questionnaire, file: string) => void }) {
@@ -136,17 +215,37 @@ export function Setup() {
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState("");
   const [imported, setImported] = useState("");
+  const [extras, setExtras] = useState<{
+    file: string;
+    instructions: string[];
+    products: ExtractedProduct[];
+  } | null>(null);
+  const [extrasDone, setExtrasDone] = useState<string[]>([]);
+  const stored = useLiveList<Product<Timestamp>>(`businesses/${bid}/products`, "name", MAX_PRODUCTS);
 
   function importAnswers(answers: Questionnaire, file: string) {
     const { next, summary } = applyQuestionnaire(form, answers);
     setForm(next);
     setStatus("idle");
+    setExtrasDone([]);
+    setExtras(
+      answers.instructions.length || answers.products.length
+        ? { file, instructions: answers.instructions, products: answers.products }
+        : null,
+    );
     setImported(
       summary
         ? `Filled in from ${file}: ${summary}. Check the details below, then press Save.`
-        : `We couldn't find any business details in ${file}. Try another file or fill this page in yourself.`,
+        : answers.instructions.length || answers.products.length
+          ? `Read ${file}. Review what we found below.`
+          : `We couldn't find any business details in ${file}. Try another file or fill this page in yourself.`,
     );
   }
+
+  const finishExtra = (kind: "instructions" | "products") => (message: string) => {
+    setExtras((current) => (current ? { ...current, [kind]: [] } : current));
+    if (message) setExtrasDone((done) => [...done, message]);
+  };
 
   function update(change: Partial<Settings>) {
     setForm((current) => ({ ...current, ...change }));
@@ -169,8 +268,6 @@ export function Setup() {
     }
   }
 
-  const setProduct = (id: string, change: Partial<Product>) =>
-    update({ products: form.products.map((p) => (p.id === id ? { ...p, ...change } : p)) });
   const setFaq = (id: string, change: Partial<Faq>) =>
     update({ faqs: form.faqs.map((f) => (f.id === id ? { ...f, ...change } : f)) });
 
@@ -186,6 +283,29 @@ export function Setup() {
           {imported}
         </p>
       )}
+      {extras && extras.instructions.length > 0 && (
+        <InstructionReview
+          key={`i-${extras.file}`}
+          bid={bid}
+          items={extras.instructions}
+          onDone={finishExtra("instructions")}
+        />
+      )}
+      {extras && extras.products.length > 0 && stored.data && (
+        <ProductReview
+          key={`p-${extras.file}`}
+          bid={bid}
+          found={extras.products}
+          existing={stored.data}
+          source={extras.file}
+          onDone={finishExtra("products")}
+        />
+      )}
+      {extrasDone.map((message) => (
+        <p key={message} role="status" className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-900">
+          {message}
+        </p>
+      ))}
 
       <label className="flex items-center gap-4 rounded-xl border border-line p-4">
         <input
@@ -225,77 +345,13 @@ export function Setup() {
         ))}
       </section>
 
-      <section className="space-y-4">
-        <h2 className="text-lg font-bold">Products and prices</h2>
-        {form.products.map((product) => (
-          <fieldset key={product.id} className="space-y-2 rounded-xl border border-line p-4">
-            <legend className="sr-only">{product.name || "New product"}</legend>
-            <div className="flex flex-wrap gap-2">
-              <input
-                aria-label="Product name"
-                placeholder="iPhone 13, 128GB"
-                maxLength={120}
-                className={`${inputClass} min-w-48 flex-1`}
-                value={product.name}
-                onChange={(e) => setProduct(product.id, { name: e.target.value })}
-              />
-              <input
-                aria-label="Price in naira"
-                type="number"
-                min={0}
-                step="any"
-                placeholder="₦ price, blank if on request"
-                className={`${inputClass} sm:w-56`}
-                value={product.price ?? ""}
-                onChange={(e) =>
-                  setProduct(product.id, {
-                    price: e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-            <input
-              aria-label="Product details"
-              placeholder="Colours, condition, warranty…"
-              maxLength={500}
-              className={inputClass}
-              value={product.details}
-              onChange={(e) => setProduct(product.id, { details: e.target.value })}
-            />
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  className="accent-brand"
-                  checked={product.available}
-                  onChange={(e) => setProduct(product.id, { available: e.target.checked })}
-                />
-                In stock
-              </label>
-              <Button
-                variant="ghost"
-                onClick={() => update({ products: form.products.filter((p) => p.id !== product.id) })}
-              >
-                Remove
-              </Button>
-            </div>
-          </fieldset>
-        ))}
-        <Button
-          variant="outline"
-          disabled={form.products.length >= 200}
-          onClick={() =>
-            update({
-              products: [
-                ...form.products,
-                { id: crypto.randomUUID(), name: "", price: null, details: "", available: true },
-              ],
-            })
-          }
-        >
-          Add product
-        </Button>
-      </section>
+      <p className="rounded-xl border border-line p-4 text-sm">
+        <span className="font-semibold">Products and prices</span> now have their own page, with
+        photos and menu uploads.{" "}
+        <Link href="/products" className="font-semibold text-brand hover:underline">
+          Go to Products
+        </Link>
+      </p>
 
       <section className="space-y-4">
         <h2 className="text-lg font-bold">Questions customers always ask</h2>

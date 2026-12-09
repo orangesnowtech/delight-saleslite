@@ -6,9 +6,10 @@ import { useParams } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { apiFetch, errorText, visitorClient } from "@/lib/client/firebase";
 import type { Message, PublicBusiness } from "@/lib/types";
+import { ProductCards } from "@/components/product-cards";
 import { useRecorder } from "./use-recorder";
 
-type Sent = Pick<Message, "author" | "text" | "voice"> & { id: string };
+type Sent = Pick<Message, "author" | "text" | "voice" | "products"> & { id: string };
 /** Shown immediately, until the stored message with the same id arrives. */
 type Pending = { id: string; text: string; audio: Blob | null; error: string };
 
@@ -122,7 +123,10 @@ export function Chat() {
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-panel p-4" aria-live="polite">
         {business.greeting && <Bubble mine={false} text={business.greeting} />}
         {messages.map((m) => (
-          <Bubble key={m.id} mine={m.author === "customer"} text={m.text} voice={m.voice} />
+          <div key={m.id} className="space-y-2">
+            <Bubble mine={m.author === "customer"} text={m.text} voice={m.voice} />
+            {m.products?.length ? <ProductCards products={m.products} /> : null}
+          </div>
         ))}
         {unsent.map((p) => (
           <div key={p.id}>

@@ -2,6 +2,7 @@
 
 import type { Timestamp } from "firebase/firestore";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ProductCards } from "@/components/product-cards";
 import { Button, ErrorNote, inputClass } from "@/components/ui";
 import { errorText } from "@/lib/client/firebase";
 import { timeLabel, useLiveList, type WithId } from "@/lib/client/live";
@@ -187,6 +188,11 @@ function Bubble({ entry }: { entry: Entry }) {
       }`}
     >
       <p className="whitespace-pre-wrap break-words">{entry.text}</p>
+      {entry.products?.length ? (
+        <div className="mt-2">
+          <ProductCards products={entry.products} />
+        </div>
+      ) : null}
       <p className={`mt-1 text-xs ${customer ? "text-neutral-500" : "text-white/70"}`}>
         {customer ? "Customer" : entry.author === "ai" ? "AI" : "You"}
         {entry.voice && " · voice note"} · {timeLabel(entry.createdAt)}

@@ -55,6 +55,11 @@ service cloud.firestore {
         allow read: if ownsBusiness(bid);
       }
 
+      // Products are written only by the server (with photos in Storage).
+      match /products/{id} {
+        allow read: if ownsBusiness(bid);
+      }
+
       match /conversations/{cid} {
         allow read: if ownsBusiness(bid);
 

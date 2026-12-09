@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { db } from "@/lib/server/firebase";
 import { HttpError, readJson, requireUser, respond } from "@/lib/server/http";
-import { settingsSchema, type Business } from "@/lib/types";
+import { defaultGreeting, settingsSchema, type Business } from "@/lib/types";
 
 const createSchema = z.object({
   name: settingsSchema.shape.name,
@@ -33,11 +33,10 @@ export function POST(request: Request) {
       hours: "",
       delivery: "",
       payment: "",
-      greeting: `Hi! Welcome to ${name}. How can I help you today?`,
+      greeting: defaultGreeting(name),
       tone: "friendly",
       // Off until the owner has filled in the template.
       assistantOn: false,
-      products: [],
       faqs: [],
     };
     const ownerRef = db().collection("owners").doc(user.uid);

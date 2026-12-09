@@ -10,6 +10,7 @@ import { OwnerProvider, ownerApi, useBusiness, useUser } from "@/lib/client/owne
 
 const NAV = [
   ["/inbox", "Inbox"],
+  ["/products", "Products"],
   ["/steer", "Steer"],
   ["/contacts", "Contacts"],
   ["/setup", "Setup"],

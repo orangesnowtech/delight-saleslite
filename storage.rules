@@ -1,0 +1,12 @@
+rules_version = '2';
+
+// Product photos are uploaded and deleted only by the server (Admin SDK), which
+// re-encodes them and checks ownership. Customers and owners view them through
+// download-token links, which don't depend on these rules. Browsers get no direct access.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
