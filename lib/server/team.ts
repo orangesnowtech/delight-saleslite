@@ -30,6 +30,15 @@ function newSecret() {
 }
 const tokenFor = (bid: string, id: string, secret: string) => `${bid}.${id}.${secret}`;
 
+/**
+ * pendingInvites/{hash of email} -> the invite waiting for that email, so someone who signs in
+ * normally (instead of reopening their invite link) still joins. Server only. The latest invite
+ * for an email wins.
+ */
+type Pointer = { businessId: string; inviteId: string };
+const pointerFor = (email: string) =>
+  db().collection("pendingInvites").doc(hash(email.trim().toLowerCase()));
+
 export async function invite(
   bid: string,
   input: Pick<TeamMember, "name" | "email" | "role">,
@@ -41,12 +50,15 @@ export async function invite(
   }
   const { secret, fields } = newSecret();
   const ref = refs.team(bid).doc();
-  await ref.create({
+  const batch = db().batch();
+  batch.create(ref, {
     ...input,
     status: "invited",
     ...fields,
     createdAt: FieldValue.serverTimestamp(),
   } satisfies TeamMember<unknown>);
+  batch.set(pointerFor(input.email), { businessId: bid, inviteId: ref.id } satisfies Pointer);
+  await batch.commit();
   return { token: tokenFor(bid, ref.id, secret) };
 }
 
@@ -78,11 +90,14 @@ export async function removeMember(bid: string, id: string) {
   await db().runTransaction(async (tx) => {
     const member = (await tx.get(ref)).data() as TeamMember | undefined;
     if (!member) return;
+    const pointerRef = pointerFor(member.email);
+    const pointer = (await tx.get(pointerRef)).data() as Pointer | undefined;
     if (member.uid) {
       const membershipRef = refs.membership(member.uid);
       const membership = (await tx.get(membershipRef)).data() as Membership | undefined;
       if (membership?.businessId === bid) tx.delete(membershipRef);
     }
+    if (pointer?.businessId === bid && pointer.inviteId === id) tx.delete(pointerRef);
     tx.delete(ref);
   });
 }
@@ -132,12 +147,25 @@ export async function acceptInvite(
   if (!user.email_verified) {
     throw new HttpError(403, "Confirm your email first: open the link we emailed you.");
   }
-  const membershipRef = refs.membership(user.uid);
+  await join(found, user.uid, (member) => member.tokenHash === found.member.tokenHash);
+  return { businessId: found.bid };
+}
+
+type User = { uid: string; email?: string; email_verified?: boolean };
+
+/** Makes the invite a membership. `still` re-checks the invite inside the transaction. */
+async function join(found: Found, uid: string, still: (member: TeamMember) => boolean) {
+  const membershipRef = refs.membership(uid);
+  const pointerRef = pointerFor(found.member.email);
   await db().runTransaction(async (tx) => {
-    const [current, membership] = await Promise.all([tx.get(found.ref), tx.get(membershipRef)]);
+    const [current, membership, pointer] = await Promise.all([
+      tx.get(found.ref),
+      tx.get(membershipRef),
+      tx.get(pointerRef),
+    ]);
     const member = current.data() as TeamMember | undefined;
-    // Checked again inside the transaction, so a link can't be used twice at the same moment.
-    if (member?.status !== "invited" || member.tokenHash !== found.member.tokenHash) {
+    // Checked again inside the transaction, so an invite can't be used twice at the same moment.
+    if (member?.status !== "invited" || !still(member)) {
       throw new HttpError(404, "This invite link isn't valid. Ask for a new one.");
     }
     const existing = membership.data() as Membership | undefined;
@@ -154,11 +182,37 @@ export async function acceptInvite(
     } satisfies Membership);
     tx.update(found.ref, {
       status: "active",
-      uid: user.uid,
+      uid,
       joinedAt: FieldValue.serverTimestamp(),
       tokenHash: FieldValue.delete(),
       expiresAt: FieldValue.delete(),
     });
+    const p = pointer.data() as Pointer | undefined;
+    if (p?.businessId === found.bid && p.inviteId === found.ref.id) tx.delete(pointerRef);
   });
-  return { businessId: found.bid };
+}
+
+export type PendingResult =
+  | { status: "none" }
+  | { status: "joined" | "unverified" | "expired"; business: string };
+
+/**
+ * For someone signed in with no business: joins the team that invited their email, if any.
+ * This is what lets a new member simply sign in after confirming their email.
+ */
+export async function joinPending(user: User): Promise<PendingResult> {
+  if (!user.email) return { status: "none" };
+  const pointer = (await pointerFor(user.email).get()).data() as Pointer | undefined;
+  if (!pointer) return { status: "none" };
+  const ref = refs.team(pointer.businessId).doc(pointer.inviteId);
+  const [memberDoc, businessDoc] = await Promise.all([ref.get(), refs.business(pointer.businessId).get()]);
+  const member = memberDoc.data() as TeamMember<Timestamp> | undefined;
+  const business = (businessDoc.data() as Business | undefined)?.name;
+  if (!business || member?.status !== "invited" || member.email !== user.email.toLowerCase()) {
+    return { status: "none" };
+  }
+  if (!member.expiresAt || member.expiresAt.toMillis() < Date.now()) return { status: "expired", business };
+  if (!user.email_verified) return { status: "unverified", business };
+  await join({ bid: pointer.businessId, ref, member }, user.uid, () => true);
+  return { status: "joined", business };
 }

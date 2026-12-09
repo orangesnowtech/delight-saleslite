@@ -5,16 +5,27 @@ import { collection, limitToLast, onSnapshot, orderBy, query } from "firebase/fi
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { apiFetch, errorText, visitorClient } from "@/lib/client/firebase";
-import type { Message, PublicBusiness } from "@/lib/types";
+import type { Message, ProductCard, PublicBusiness } from "@/lib/types";
 import { AttachmentView } from "@/components/attachment-view";
 import { PaymentCard } from "@/components/payment-card";
 import { ProductCards } from "@/components/product-cards";
 import { useBasket, type BasketLine } from "@/lib/client/basket";
 import { shrinkPhoto } from "@/lib/client/image";
-import { BasketBar, BasketSheet, MenuSheet } from "./basket";
+import { BasketBar, BasketSheet, MenuSheet, OrderSheet } from "./basket";
 import { useRecorder } from "./use-recorder";
 
-type Sent = Pick<Message, "author" | "text" | "voice" | "products" | "payment" | "attachment"> & {
+type Sent = Pick<
+  Message,
+  | "author"
+  | "text"
+  | "voice"
+  | "products"
+  | "payment"
+  | "attachment"
+  | "order"
+  | "orderChange"
+  | "basket"
+> & {
   id: string;
 };
 /** Shown immediately, until the stored message with the same id arrives. */
@@ -25,10 +36,32 @@ type Pending = {
   file: { blob: Blob; name: string } | null;
   /** A basket being sent as an order. Only ids and quantities go to the server, which prices it. */
   order?: BasketLine[];
+  /** Asking to cancel the order already sent. */
+  cancel?: boolean;
   error: string;
 };
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Basket changes the AI made that this browser hasn't applied yet. Only those since the last
+ * order the customer sent count, and each AI message is applied once (remembered here).
+ */
+function unappliedChanges(bid: string, list: Sent[]) {
+  const key = `basket-applied:${bid}`;
+  let applied: string[] = [];
+  try {
+    applied = JSON.parse(localStorage.getItem(key) ?? "[]");
+  } catch {}
+  const lastOrder = list.findLastIndex((m) => m.order);
+  const fresh = list.slice(lastOrder + 1).filter((m) => m.author === "ai" && m.basket?.length && !applied.includes(m.id));
+  if (fresh.length) {
+    try {
+      localStorage.setItem(key, JSON.stringify([...applied, ...fresh.map((m) => m.id)].slice(-100)));
+    } catch {}
+  }
+  return fresh.flatMap((m) => m.basket ?? []);
+}
 
 export function Chat() {
   const { bid } = useParams<{ bid: string }>();
@@ -41,7 +74,10 @@ export function Chat() {
   const [text, setText] = useState("");
   const bottom = useRef<HTMLDivElement>(null);
   const basket = useBasket(bid);
-  const [sheet, setSheet] = useState<"menu" | "basket" | null>(null);
+  const applyBasket = basket.apply;
+  /** Cards showing "How many?" after the customer tapped Add. */
+  const [asking, setAsking] = useState<Set<string>>(new Set());
+  const [sheet, setSheet] = useState<"menu" | "basket" | "order" | null>(null);
   const [orderError, setOrderError] = useState("");
 
   useEffect(() => {
@@ -68,8 +104,20 @@ export function Chat() {
           orderBy("createdAt"),
           limitToLast(200),
         ),
-        (snapshot) =>
-          setMessages(snapshot.docs.map((d) => ({ ...(d.data() as Message), id: d.id }))),
+        (snapshot) => {
+          const list = snapshot.docs.map((d) => ({ ...(d.data() as Message), id: d.id }));
+          setMessages(list);
+          // The AI put quantities in the basket from what the customer said.
+          const changes = unappliedChanges(bid, list);
+          if (changes.length) {
+            applyBasket(changes);
+            setAsking((current) => {
+              const next = new Set(current);
+              for (const change of changes) next.delete(change.id);
+              return next;
+            });
+          }
+        },
         (error) => {
           console.error(error);
           setFailed("Chat disconnected. Please refresh the page.");
@@ -80,7 +128,11 @@ export function Chat() {
       stopAuth();
       stopMessages();
     };
-  }, [bid]);
+  }, [bid, applyBasket]);
+
+  // The latest order state is on the newest message that carries one.
+  const lastOrder = messages.findLast((m) => m.order);
+  const openOrder = lastOrder?.order && lastOrder.orderChange !== "cancelled" ? lastOrder.order : null;
 
   const unsent = pending.filter((p) => !messages.some((m) => m.id === p.id));
   const lastIsCustomer = unsent.length > 0 || messages.at(-1)?.author === "customer";
@@ -97,7 +149,8 @@ export function Chat() {
       const form = new FormData();
       // Reusing the id on retry means a message can never be stored twice.
       form.set("id", message.id);
-      if (message.order) {
+      if (message.cancel) form.set("cancelOrder", "1");
+      else if (message.order) {
         form.set("order", JSON.stringify(message.order.map((l) => ({ productId: l.id, qty: l.qty }))));
       }
       else if (message.file) form.set("receipt", message.file.blob, message.file.name);
@@ -105,6 +158,13 @@ export function Chat() {
       else form.set("text", message.text);
       await apiFetch(visitorClient().auth, `/api/chat/${bid}`, { method: "POST", form });
     } catch (error) {
+      // A refused cancel goes back to the order sheet.
+      if (message.cancel) {
+        setPending((list) => list.filter((p) => p.id !== message.id));
+        setOrderError(errorText(error));
+        setSheet("order");
+        return;
+      }
       // A refused order (e.g. something sold out) goes back to the basket to fix, not a retry.
       if (message.order) {
         setPending((list) => list.filter((p) => p.id !== message.id));
@@ -145,6 +205,42 @@ export function Chat() {
     });
   }
 
+  const say = (text: string) =>
+    deliver({ id: crypto.randomUUID(), text, audio: null, file: null, error: "" });
+
+  /** Add from an AI card: in the basket at once, and the AI asks how many. */
+  function addFromCard(product: ProductCard) {
+    if (!ready) return;
+    basket.add(product);
+    setAsking((current) => new Set(current).add(product.id));
+    say(`Added ${product.name} to my basket`);
+  }
+
+  /** The customer answered "how many?" on the card itself. */
+  function chooseQty(product: ProductCard, qty: number) {
+    basket.setQty(product.id, qty);
+    setAsking((current) => {
+      const next = new Set(current);
+      next.delete(product.id);
+      return next;
+    });
+    say(`${qty} × ${product.name}, please`);
+  }
+
+  function cancelOrder() {
+    if (!ready) return;
+    setOrderError("");
+    setSheet(null);
+    deliver({
+      id: crypto.randomUUID(),
+      text: "❌ Cancelling your order…",
+      audio: null,
+      file: null,
+      cancel: true,
+      error: "",
+    });
+  }
+
   function sendOrder() {
     if (!ready || basket.lines.length === 0) return;
     setOrderError("");
@@ -154,7 +250,7 @@ export function Chat() {
     basket.clear();
     deliver({
       id: crypto.randomUUID(),
-      text: "🛒 Sending your order…",
+      text: openOrder ? "🛒 Adding to your order…" : "🛒 Sending your order…",
       audio: null,
       file: null,
       order: lines,
@@ -206,7 +302,13 @@ export function Chat() {
               <Bubble mine={m.author === "customer"} text={m.text} voice={m.voice} />
             )}
             {m.products?.length ? (
-              <ProductCards products={m.products} basket={basket} />
+              <ProductCards
+                products={m.products}
+                basket={basket}
+                onAdd={addFromCard}
+                asking={asking}
+                onQty={chooseQty}
+              />
             ) : null}
             {m.payment?.length ? <PaymentCard accounts={m.payment} /> : null}
           </div>
@@ -232,8 +334,13 @@ export function Chat() {
         {!recorder.recording && (
           <BasketBar
             basket={basket}
+            order={openOrder}
             onMenu={() => setSheet("menu")}
             onBasket={() => setSheet("basket")}
+            onOrder={() => {
+              setOrderError("");
+              setSheet("order");
+            }}
           />
         )}
         {(recorder.error || fileError) && (
@@ -299,9 +406,19 @@ export function Chat() {
           onBasket={() => setSheet("basket")}
         />
       )}
+      {sheet === "order" && openOrder && (
+        <OrderSheet
+          order={openOrder}
+          error={orderError}
+          onClose={() => setSheet(null)}
+          onAdd={() => setSheet("menu")}
+          onCancel={cancelOrder}
+        />
+      )}
       {sheet === "basket" && (
         <BasketSheet
           basket={basket}
+          adding={openOrder !== null}
           error={orderError}
           onClose={() => setSheet(null)}
           onMenu={() => setSheet("menu")}

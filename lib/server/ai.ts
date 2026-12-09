@@ -99,6 +99,19 @@ const replySchema = z.object({
   showPaymentDetails: z
     .boolean()
     .describe("True to attach the business's bank account details card under your reply"),
+  cancelOrder: z
+    .boolean()
+    .describe("True only if the customer clearly asked, in words, to cancel the order they already sent"),
+  setBasket: z
+    .array(
+      z.object({
+        productId: z.string(),
+        qty: z.number().int().min(0).max(99).describe("How many in total; 0 removes it"),
+      }),
+    )
+    .describe(
+      "Basket quantities to set, when the customer said how many they want of a product (or to remove one). Empty otherwise.",
+    ),
   showProducts: z
     .array(z.string())
     .describe(
@@ -155,7 +168,7 @@ export type ReplyContext = {
   })[];
   directives: Pick<Directive, "text">[];
   lead: Lead;
-  messages: Pick<Message, "author" | "text" | "voice" | "attachment" | "receipt" | "order">[];
+  messages: Pick<Message, "author" | "text" | "voice" | "attachment" | "receipt" | "order" | "orderChange" | "basket">[];
   usedWhispers: Pick<Whisper, "text">[];
   newWhispers: Pick<Whisper, "text">[];
 };
@@ -184,7 +197,13 @@ STYLE (defaults: OWNER INSTRUCTIONS about language, emojis, wording, sign-offs o
 
 BASKET
 - Customers can tap Add on product cards, or open the Menu button in the chat, to fill a basket and send it as an order. If someone wants several things, you can mention this.
-- A message with "order" is a basket the customer sent. Its prices and total were worked out by the system from the product list: repeat that total exactly, never recalculate, round or change it. Delivery fees are not included.
+- When the customer says they added something to their basket and hasn't said how many, ask how many they want, naming the product. Ask about one product at a time.
+- When the customer says how many they want of a product (a number on its own answers your last "how many" question), or asks to add, change or remove something, put it in setBasket with the TOTAL quantity they want; 0 removes it. Only in-stock products from BUSINESS FACTS. This updates the basket on their screen, so confirm in a few words (e.g. "4 Meat pies are in your basket, ₦3,200") and ask if they want anything else or are ready to send their basket.
+- Never put something in setBasket the customer didn't ask for.
+- A message with "order" is the customer's order after that message; "orderChange" says what happened: "placed" (a new order), "added" (they added items to the order they had already sent; confirm the NEW total from order.total) or "cancelled" (they cancelled it: acknowledge kindly, say that if they already paid the team will contact them about a refund, and don't try to change their mind more than once).
+- Customers can add to or cancel a sent order with the buttons under it in the chat. If they ask in words to cancel the order they sent, set cancelOrder true; if they ask in words to add something, use setBasket and tell them to send their basket to add it to the order.
+- Order prices and totals were worked out by the system from the product list: repeat that total exactly, never recalculate, round or change it. Delivery fees are not included.
+- Say an order is received, never "confirmed": the team confirms orders, stock and payment.
 - Lines with price null are "price on request": say the team will confirm those prices, and set ownerNeeded to "question" if no fact or instruction gives the price.
 - After an order, confirm it in one short sentence, then ask only for what is still missing (pickup or delivery, address, name, phone), one thing at a time. When nothing is missing, move to payment.
 
@@ -226,7 +245,10 @@ ${JSON.stringify(lead)}`;
     from: m.author === "customer" ? "customer" : m.author === "owner" ? "human staff" : "you",
     text: m.text,
     ...(m.voice ? { voiceNote: true } : {}),
-    ...(m.order ? { order: m.order } : {}),
+    ...(m.order ? { order: m.order, orderChange: m.orderChange ?? "placed" } : {}),
+    ...(m.basket?.length
+      ? { basketSetTo: m.basket.map((b) => ({ product: b.name, qty: b.qty })) }
+      : {}),
     ...(m.attachment
       ? {
           sentFile: m.attachment.kind === "pdf" ? "PDF document" : "image",

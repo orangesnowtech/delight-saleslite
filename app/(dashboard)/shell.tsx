@@ -8,6 +8,7 @@ import { Button, ErrorNote, Field, inputClass, Logo, Notice } from "@/components
 import { errorText, ownerClient } from "@/lib/client/firebase";
 import { OwnerProvider, ownerApi, useBusiness, useUser } from "@/lib/client/owner";
 import { can, CAN, ROLE_LABEL } from "@/lib/types";
+import { Welcome } from "./welcome";
 
 /** Pages with a permission are hidden from people whose role doesn't have it. */
 const NAV: [href: string, label: string, need?: keyof typeof CAN][] = [
@@ -31,7 +32,7 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [user, router]);
 
   if (error) return <Notice>{error}</Notice>;
-  if (user && isNew) return <CreateBusiness />;
+  if (user && isNew) return <Welcome fallback={<CreateBusiness />} />;
   if (!user || !bid || !business) return <Notice>Loading…</Notice>;
 
   const nav = NAV.filter(([, , need]) => !need || can(role, need));

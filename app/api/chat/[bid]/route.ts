@@ -6,7 +6,7 @@ import { MAX_RECEIPT_BYTES, storeReceipt } from "@/lib/server/receipts";
 import { HttpError, requireUser, respond, safeId } from "@/lib/server/http";
 import { admitMessage, consumeAiCall } from "@/lib/server/limits";
 import { priceBasket } from "@/lib/server/orders";
-import { basketSchema, type Business, type PublicBusiness, type ReceiptReading } from "@/lib/types";
+import { basketSchema, type Business, type Order, type PublicBusiness, type ReceiptReading } from "@/lib/types";
 
 type Context = RouteContext<"/api/chat/[bid]">;
 
@@ -84,8 +84,38 @@ export function POST(request: Request, { params }: Context) {
       } catch {
         throw new HttpError(400, "Invalid request");
       }
-      const { order, text: orderText } = await priceBasket(bid, basketSchema.parse(items));
-      await receiveMessage({ bid, cid, channel: "web", messageId: id, text: orderText, voice: false, order });
+      const current = ((await refs.conversation(bid, cid).get()).data()?.order as Order | undefined) ?? null;
+      const { order, text: orderText, change } = await priceBasket(bid, basketSchema.parse(items), current);
+      await receiveMessage({
+        bid,
+        cid,
+        channel: "web",
+        messageId: id,
+        text: orderText,
+        voice: false,
+        order,
+        orderChange: change,
+      });
+      return;
+    }
+
+    if (form.get("cancelOrder") === "1") {
+      const stored = (await refs.conversation(bid, cid).get()).data()?.order as (Order & { at?: unknown }) | undefined;
+      const current: Order | undefined = stored && { lines: stored.lines, total: stored.total, unpriced: stored.unpriced, status: stored.status };
+      // A retry of a cancel already stored is fine; otherwise there must be an order to cancel.
+      const retry = (await refs.messages(bid, cid).doc(id).get()).exists;
+      if (!retry && (!current || current.status === "cancelled")) {
+        throw new HttpError(409, "There's no order to cancel.");
+      }
+      await receiveMessage({
+        bid,
+        cid,
+        channel: "web",
+        messageId: id,
+        text: "❌ Please cancel my order.",
+        voice: false,
+        ...(current ? { order: { ...current, status: "cancelled" as const }, orderChange: "cancelled" as const } : {}),
+      });
       return;
     }
 

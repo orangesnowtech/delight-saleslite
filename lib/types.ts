@@ -54,6 +54,9 @@ export const basketSchema = z
   .min(1, "Your basket is empty")
   .max(MAX_ORDER_LINES, `A basket can hold up to ${MAX_ORDER_LINES} different items`);
 
+/** The AI setting how many of a product are in the customer's basket. */
+export type BasketChange = ProductCard & { qty: number };
+
 export type OrderLine = { productId: string; name: string; price: number | null; qty: number };
 /** A basket the customer sent, priced by the server. */
 export type Order = {
@@ -62,7 +65,11 @@ export type Order = {
   total: number;
   /** Lines with no price ("price on request"), left out of the total. */
   unpriced: number;
+  /** Older orders have no status: they were placed. */
+  status?: "placed" | "cancelled";
 };
+/** What a customer's order message did. */
+export type OrderChange = "placed" | "added" | "cancelled";
 
 /** Add or update many products at once (catalogue import). With an id, it updates that one. */
 export const productBatchSchema = z.object({
@@ -204,8 +211,11 @@ export type Message<T = unknown> = {
   attachment?: Attachment;
   /** What the AI read on a receipt. What the customer claims, not proof of payment. */
   receipt?: ReceiptReading | null;
-  /** A basket the customer sent from the chat. */
+  /** The customer's order after this message: placed, added to, or cancelled. */
   order?: Order;
+  orderChange?: OrderChange;
+  /** Quantities the AI set in the customer's basket (0 removes). Applied by their chat. */
+  basket?: BasketChange[];
   /** Team member who sent an owner-side message. */
   by?: Sender;
   createdAt: T;

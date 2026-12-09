@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { MAX_ORDER_LINES, MAX_ORDER_QTY, type ProductCard } from "@/lib/types";
+import { useCallback, useEffect, useState } from "react";
+import { MAX_ORDER_LINES, MAX_ORDER_QTY, type BasketChange, type ProductCard } from "@/lib/types";
 
 export type BasketLine = ProductCard & { qty: number };
 
@@ -17,6 +17,8 @@ export type Basket = {
   clear: () => void;
   /** Puts back lines taken out when an order was sent but then refused. */
   restore: (lines: BasketLine[]) => void;
+  /** Quantities the AI set from what the customer said in the chat. */
+  apply: (changes: BasketChange[]) => void;
 };
 
 const key = (bid: string) => `basket:${bid}`;
@@ -50,6 +52,26 @@ export function useBasket(bid: string): Basket {
         : current.map((l) => (l.id === id ? { ...l, qty: Math.min(qty, MAX_ORDER_QTY) } : l)),
     );
 
+  // Stable, so the chat's message listener can use it without resubscribing.
+  const apply = useCallback(
+    (changes: BasketChange[]) =>
+      setLines((current) => {
+        let next = [...current];
+        for (const { qty, ...product } of changes) {
+          next = next.filter((l) => l.id !== product.id);
+          if (qty > 0) next.push({ ...product, qty: Math.min(qty, MAX_ORDER_QTY) });
+        }
+        // Keep the order the customer added things in.
+        next.sort(
+          (a, b) =>
+            (current.findIndex((l) => l.id === a.id) + 1 || 1e9) -
+            (current.findIndex((l) => l.id === b.id) + 1 || 1e9),
+        );
+        return next.slice(0, MAX_ORDER_LINES);
+      }),
+    [],
+  );
+
   return {
     lines,
     count: lines.reduce((sum, l) => sum + l.qty, 0),
@@ -67,6 +89,7 @@ export function useBasket(bid: string): Basket {
       }),
     setQty,
     clear: () => setLines([]),
+    apply,
     restore: (saved) =>
       setLines((current) => [...saved, ...current.filter((l) => !saved.some((s) => s.id === l.id))]),
   };

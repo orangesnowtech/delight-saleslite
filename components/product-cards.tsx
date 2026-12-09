@@ -16,9 +16,17 @@ export type BasketControls = {
 export function ProductCards({
   products,
   basket,
+  onAdd,
+  asking,
+  onQty,
 }: {
   products: ProductCard[];
   basket?: BasketControls;
+  /** Replaces a plain add, e.g. to also tell the AI. */
+  onAdd?: (product: ProductCard) => void;
+  /** Products waiting for the customer to say how many. */
+  asking?: Set<string>;
+  onQty?: (product: ProductCard, qty: number) => void;
 }) {
   return (
     <div className="flex max-w-full items-start gap-2 overflow-x-auto pb-1">
@@ -47,7 +55,11 @@ export function ProductCards({
               <span className="block text-xs text-neutral-600">{formatPrice(product.price)}</span>
               {basket && (
                 <div className="pt-1">
-                  <AddButton product={product} basket={basket} />
+                  {asking?.has(product.id) && onQty ? (
+                    <HowMany product={product} onQty={onQty} />
+                  ) : (
+                    <AddButton product={product} basket={basket} onAdd={onAdd} />
+                  )}
                 </div>
               )}
             </div>
@@ -58,14 +70,50 @@ export function ProductCards({
   );
 }
 
+/** Right after Add: one tap to say how many. */
+function HowMany({
+  product,
+  onQty,
+}: {
+  product: ProductCard;
+  onQty: (product: ProductCard, qty: number) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <span className="block text-xs font-semibold">How many?</span>
+      <div className="grid grid-cols-3 gap-1">
+        {[1, 2, 3, 4, 5, 6].map((n) => (
+          <button
+            key={n}
+            type="button"
+            aria-label={`${n} ${product.name}`}
+            onClick={() => onQty(product, n)}
+            className="rounded-md border border-brand py-1 text-xs font-semibold text-brand hover:bg-brand hover:text-white"
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** "Add", or once in the basket, − qty + so the customer can change their mind. */
-export function AddButton({ product, basket }: { product: ProductCard; basket: BasketControls }) {
+export function AddButton({
+  product,
+  basket,
+  onAdd,
+}: {
+  product: ProductCard;
+  basket: BasketControls;
+  onAdd?: (product: ProductCard) => void;
+}) {
   const qty = basket.qty(product.id);
   if (!qty) {
     return (
       <button
         type="button"
-        onClick={() => basket.add(product)}
+        onClick={() => (onAdd ? onAdd(product) : basket.add(product))}
         className="w-full rounded-md bg-brand px-3 py-1 text-xs font-semibold text-white"
         aria-label={`Add ${product.name} to basket`}
       >

@@ -199,7 +199,7 @@ export function Join() {
           <div className="space-y-3">
             <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
               {sentTo
-                ? `We've emailed a confirmation link to ${sentTo}. Open it (check spam too), then come back to this page. It carries on by itself.`
+                ? `We've emailed a confirmation link to ${sentTo}. Open it (check spam too), then come back to this page and it carries on by itself. Or just sign in at ${window.location.origin}/login.`
                 : `Confirm ${invite.email} is yours before joining. We'll email you a link.`}
             </p>
             {sentTo ? (

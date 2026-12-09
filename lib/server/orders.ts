@@ -1,7 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { formatPrice } from "@/lib/money";
-import type { basketSchema, MenuItem, Order, OrderLine } from "@/lib/types";
+import type { basketSchema, MenuItem, Order, OrderChange, OrderLine } from "@/lib/types";
 import { HttpError } from "./http";
 import { listProducts } from "./products";
 
@@ -26,7 +26,9 @@ export async function menu(bid: string): Promise<MenuItem[]> {
 export async function priceBasket(
   bid: string,
   basket: z.infer<typeof basketSchema>,
-): Promise<{ order: Order; text: string }> {
+  /** The order already placed, to add this basket to. Its lines keep the price they had. */
+  current?: Order | null,
+): Promise<{ order: Order; text: string; change: OrderChange }> {
   const products = await listProducts(bid);
   // The same product twice (e.g. two taps from different cards) becomes one line.
   const quantities = new Map<string, number>();
@@ -51,16 +53,27 @@ export async function priceBasket(
     );
   }
 
-  const total = lines.reduce((sum, l) => sum + (l.price ?? 0) * l.qty, 0);
-  const unpriced = lines.filter((l) => l.price === null).length;
-  const order: Order = { lines, total, unpriced };
+  const adding = current?.status !== "cancelled" && current ? current : null;
+  const merged: OrderLine[] = adding ? adding.lines.map((l) => ({ ...l })) : [];
+  for (const line of lines) {
+    const existing = merged.find((l) => l.productId === line.productId);
+    if (existing) existing.qty = Math.min(99, existing.qty + line.qty);
+    else merged.push(line);
+  }
+  const order = summarise(merged);
 
-  const text = [
-    "🛒 My order:",
-    ...lines.map(
-      (l) => `${l.qty} × ${l.name}: ${l.price === null ? "price on request" : formatPrice(l.price * l.qty)}`,
-    ),
-    `Total: ${formatPrice(total)}${unpriced ? " plus items priced on request" : ""}`,
-  ].join("\n");
-  return { order, text };
+  const describe = (l: OrderLine) =>
+    `${l.qty} × ${l.name}: ${l.price === null ? "price on request" : formatPrice(l.price * l.qty)}`;
+  const totalLine = `${adding ? "New total" : "Total"}: ${formatPrice(order.total)}${order.unpriced ? " plus items priced on request" : ""}`;
+  const text = [adding ? "🛒 Please add to my order:" : "🛒 My order:", ...lines.map(describe), totalLine].join("\n");
+  return { order, text, change: adding ? "added" : "placed" };
+}
+
+export function summarise(lines: OrderLine[]): Order {
+  return {
+    lines,
+    total: lines.reduce((sum, l) => sum + (l.price ?? 0) * l.qty, 0),
+    unpriced: lines.filter((l) => l.price === null).length,
+    status: "placed",
+  };
 }

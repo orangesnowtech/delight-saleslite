@@ -9,6 +9,7 @@ import {
   withDefaults,
   type Attachment,
   type Attention,
+  type BasketChange,
   type Author,
   type Business,
   type Channel,
@@ -18,6 +19,7 @@ import {
   type Lead,
   type Message,
   type Order,
+  type OrderChange,
   type ProductCard,
   type ReceiptReading,
   type Sender,
@@ -67,8 +69,9 @@ export async function receiveMessage(input: {
   attachment?: Attachment;
   receipt?: ReceiptReading | null;
   order?: Order;
+  orderChange?: OrderChange;
 }): Promise<void> {
-  const { bid, cid, channel, messageId, text, voice, attachment, receipt, order } = input;
+  const { bid, cid, channel, messageId, text, voice, attachment, receipt, order, orderChange } = input;
   // A receipt needs a human: the AI can't see the bank account, and receipts can be faked.
   const paymentCheck: Attention | null = attachment ? paymentAttention(receipt ?? null) : null;
   const conversationRef = refs.conversation(bid, cid);
@@ -85,7 +88,7 @@ export async function receiveMessage(input: {
       text,
       voice,
       ...(attachment ? { attachment, receipt: receipt ?? null } : {}),
-      ...(order ? { order } : {}),
+      ...(order ? { order, orderChange: orderChange ?? "placed" } : {}),
       createdAt: now(),
     });
     if (conversation) {
@@ -94,7 +97,12 @@ export async function receiveMessage(input: {
         turnSeq: seq,
         unread: FieldValue.increment(1),
         // Sending a basket is as clear a buying signal as there is.
-        ...(order ? { order: { ...order, at: now() }, "lead.stage": "ready_to_buy" } : {}),
+        ...(order && orderChange !== "cancelled"
+          ? { order: { ...order, at: now() }, "lead.stage": "ready_to_buy" }
+          : {}),
+        ...(orderChange === "cancelled"
+          ? { order: { ...order, at: now() }, attention: cancelAttention(conversation, order) }
+          : {}),
         // A file that isn't a readable receipt mustn't hide a real payment still to check.
         ...(paymentCheck && (receipt?.isReceipt || conversation.attention?.reason !== "payment")
           ? { attention: paymentCheck }
@@ -121,6 +129,18 @@ export async function receiveMessage(input: {
 }
 
 const naira = (amount: number) => `₦${amount.toLocaleString("en-NG")}`;
+
+/** Tells the owner an order was cancelled, and to sort out a refund if money may have been sent. */
+function cancelAttention(conversation: Conversation, order: Order | undefined): Attention {
+  const mayHavePaid = conversation.attention?.reason === "payment" || Boolean(conversation.paymentChecked);
+  const total = order ? ` (${naira(order.total)}${order.unpriced ? " plus items on request" : ""})` : "";
+  return mayHavePaid
+    ? {
+        reason: "payment",
+        detail: `The customer cancelled their order${total} after sending a receipt. Check whether they paid and arrange a refund.`,
+      }
+    : { reason: "handoff", detail: `The customer cancelled their order${total}.` };
+}
 
 /** The owner's to-do for a file the customer sent, built from what the receipt claims. */
 function paymentAttention(receipt: ReceiptReading | null): Attention {
@@ -204,6 +224,17 @@ async function runTurn(bid: string, cid: string, turnSeq: number, delay = 0): Pr
       .slice(0, 3)
       .map(({ id, name, price, imageUrl }) => ({ id, name, price, imageUrl }));
 
+    // Basket quantities the AI set: real, in-stock products only, each once.
+    const basket: BasketChange[] = [];
+    for (const { productId, qty } of result.setBasket) {
+      const product = products.find((p) => p.id === productId);
+      if (!product || basket.some((b) => b.id === productId)) continue;
+      if (qty > 0 && !product.available) continue;
+      const { id, name, price, imageUrl } = product;
+      basket.push({ id, name, price, imageUrl, qty: Math.max(0, Math.min(99, Math.round(qty))) });
+      if (basket.length === 10) break;
+    }
+
     const payment = result.showPaymentDetails && business.bankAccounts.length ? business.bankAccounts : null;
 
     const customerTexts = messages.filter((m) => m.author === "customer").map((m) => m.text);
@@ -217,19 +248,31 @@ async function runTurn(bid: string, cid: string, turnSeq: number, delay = 0): Pr
         ? ((await tx.get(contactRef)).data() as Contact | undefined)
         : undefined;
 
+      // The customer asked the AI, in words, to cancel the order they sent.
+      const open = latest.order && latest.order.status !== "cancelled" ? latest.order : null;
+      const cancelled: Order | null =
+        result.cancelOrder && open
+          ? { lines: open.lines, total: open.total, unpriced: open.unpriced, status: "cancelled" }
+          : null;
+
       tx.create(refs.messages(bid, cid).doc(), {
         author: "ai",
+        ...(cancelled ? { order: cancelled, orderChange: "cancelled" } : {}),
         text: result.reply,
         voice: false,
         ...(cards.length ? { products: cards } : {}),
         ...(payment ? { payment } : {}),
+        ...(basket.length ? { basket } : {}),
         createdAt: now(),
       });
       for (const whisper of pending) tx.update(whisper.ref, { used: true });
       tx.update(conversationRef, {
         ...lastMessage("ai", result.reply),
         lead,
-        attention: nextAttention(latest.attention, result, pending.length > 0),
+        attention: cancelled
+          ? cancelAttention(latest, cancelled)
+          : nextAttention(latest.attention, result, pending.length > 0),
+        ...(cancelled ? { order: { ...cancelled, at: now() } } : {}),
         aiThinkingAt: null,
       });
       if (contactRef) {

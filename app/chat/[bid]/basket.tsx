@@ -6,19 +6,24 @@ import { AddButton } from "@/components/product-cards";
 import type { Basket } from "@/lib/client/basket";
 import { apiFetch, errorText, visitorClient } from "@/lib/client/firebase";
 import { formatPrice } from "@/lib/money";
-import type { MenuItem } from "@/lib/types";
+import type { MenuItem, Order } from "@/lib/types";
 
 const OTHER = "Other";
 
 /** Menu and basket buttons, just above where the customer types. */
 export function BasketBar({
   basket,
+  order,
   onMenu,
   onBasket,
+  onOrder,
 }: {
   basket: Basket;
+  /** The order the customer already sent, if it's still open. */
+  order: Order | null;
   onMenu: () => void;
   onBasket: () => void;
+  onOrder: () => void;
 }) {
   return (
     <div className="flex items-center gap-2">
@@ -29,6 +34,16 @@ export function BasketBar({
       >
         Menu
       </button>
+      {order && (
+        <button
+          type="button"
+          onClick={onOrder}
+          className="rounded-full border border-green-600 bg-green-50 px-3 py-1.5 text-xs font-semibold text-green-900"
+        >
+          Your order · {formatPrice(order.total)}
+          {order.unpriced ? "+" : ""}
+        </button>
+      )}
       {basket.count > 0 && (
         <button
           type="button"
@@ -177,19 +192,22 @@ export function MenuSheet({
 /** Change quantities, then send the whole basket into the chat as an order. */
 export function BasketSheet({
   basket,
+  adding,
   error,
   onClose,
   onMenu,
   onSend,
 }: {
   basket: Basket;
+  /** An order was already sent: this basket gets added to it. */
+  adding: boolean;
   error: string;
   onClose: () => void;
   onMenu: () => void;
   onSend: () => void;
 }) {
   return (
-    <Sheet title="Your basket" onClose={onClose}>
+    <Sheet title={adding ? "Add to your order" : "Your basket"} onClose={onClose}>
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {basket.lines.length === 0 ? (
           <p className="text-sm text-neutral-500">Your basket is empty.</p>
@@ -253,9 +271,98 @@ export function BasketSheet({
             disabled={basket.lines.length === 0}
             className="flex-1 rounded-full bg-brand py-2.5 text-sm font-semibold text-white disabled:opacity-50"
           >
-            Send order
+            {adding ? "Add to my order" : "Send order"}
           </button>
         </div>
+      </footer>
+    </Sheet>
+  );
+}
+
+/** The order already sent: what's in it, add more, or cancel it. */
+export function OrderSheet({
+  order,
+  error,
+  onClose,
+  onAdd,
+  onCancel,
+}: {
+  order: Order;
+  error: string;
+  onClose: () => void;
+  onAdd: () => void;
+  onCancel: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <Sheet title="Your order" onClose={onClose}>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <ul className="divide-y divide-line">
+          {order.lines.map((line) => (
+            <li key={line.productId} className="flex justify-between gap-3 py-2 text-sm">
+              <span>
+                {line.qty} × {line.name}
+              </span>
+              <span className="shrink-0 text-neutral-600">
+                {line.price === null ? "Price on request" : formatPrice(line.price * line.qty)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <footer className="space-y-2 border-t border-line p-3">
+        <p className="flex justify-between text-sm font-bold">
+          <span>Total</span>
+          <span>
+            {formatPrice(order.total)}
+            {order.unpriced ? " + items on request" : ""}
+          </span>
+        </p>
+        {error && (
+          <p role="alert" className="text-sm text-red-700">
+            {error}
+          </p>
+        )}
+        {confirming ? (
+          <div className="space-y-2 rounded-lg bg-red-50 p-3">
+            <p className="text-sm text-red-900">
+              Cancel this order? If you&apos;ve already paid, our team will contact you about a refund.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirming(false)}
+                className="flex-1 rounded-full border border-line bg-white py-2 text-sm font-semibold"
+              >
+                Keep my order
+              </button>
+              <button
+                type="button"
+                onClick={onCancel}
+                className="flex-1 rounded-full bg-red-700 py-2 text-sm font-semibold text-white"
+              >
+                Yes, cancel it
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirming(true)}
+              className="flex-1 rounded-full border border-line py-2.5 text-sm font-semibold"
+            >
+              Cancel order
+            </button>
+            <button
+              type="button"
+              onClick={onAdd}
+              className="flex-1 rounded-full bg-brand py-2.5 text-sm font-semibold text-white"
+            >
+              Add items
+            </button>
+          </div>
+        )}
       </footer>
     </Sheet>
   );
