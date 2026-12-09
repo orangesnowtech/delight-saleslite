@@ -43,6 +43,38 @@ export const productBatchSchema = z.object({
     .max(MAX_PRODUCTS),
 });
 
+/** Where customers pay. Shown to them as a card, never typed out by the AI. */
+export const bankAccountSchema = z.object({
+  bank: text(60).min(1, "Add the bank's name"),
+  accountName: text(100).min(1, "Add the account name"),
+  accountNumber: z
+    .string()
+    .trim()
+    .regex(/^\d{10}$/, "Nigerian account numbers have 10 digits"),
+});
+export type BankAccount = z.infer<typeof bankAccountSchema>;
+
+export const NIGERIAN_STATES = [
+  "Abia", "Adamawa", "Akwa Ibom", "Anambra", "Bauchi", "Bayelsa", "Benue", "Borno",
+  "Cross River", "Delta", "Ebonyi", "Edo", "Ekiti", "Enugu", "FCT (Abuja)", "Gombe",
+  "Imo", "Jigawa", "Kaduna", "Kano", "Katsina", "Kebbi", "Kogi", "Kwara", "Lagos",
+  "Nasarawa", "Niger", "Ogun", "Ondo", "Osun", "Oyo", "Plateau", "Rivers", "Sokoto",
+  "Taraba", "Yobe", "Zamfara",
+] as const;
+
+export const MAX_LOCATIONS = 50;
+
+/** A shop, branch or pickup point customers can visit or call. */
+export const locationSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: text(80),
+  state: z.enum(NIGERIAN_STATES, "Choose the state"),
+  address: text(300).min(1, "Every location needs an address"),
+  phones: z.array(text(30).min(1)).max(3),
+  email: z.union([z.literal(""), z.email("That email address doesn't look right").max(120)]),
+});
+export type Location = z.infer<typeof locationSchema>;
+
 export const faqSchema = z.object({
   id: z.string().min(1).max(64),
   question: text(300).min(1, "Every FAQ needs a question"),
@@ -62,11 +94,17 @@ export const settingsSchema = z.object({
   tone: z.enum(["friendly", "professional", "playful"]),
   assistantOn: z.boolean(),
   faqs: z.array(faqSchema).max(60),
+  bankAccounts: z.array(bankAccountSchema).max(3, "Add up to 3 accounts").default([]),
+  locations: z.array(locationSchema).max(MAX_LOCATIONS).default([]),
 });
 
 export type Faq = z.infer<typeof faqSchema>;
 export type Settings = z.infer<typeof settingsSchema>;
 export type Business = Settings & { ownerUid: string };
+
+/** Businesses created before a field existed don't store it; fill in the defaults. */
+export const withDefaults = <T extends object>(business: T) =>
+  ({ bankAccounts: [], locations: [], ...business }) as T & Pick<Settings, "bankAccounts" | "locations">;
 
 export const conversationActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -91,7 +129,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
 };
 
 export type Attention = {
-  reason: "question" | "handoff" | "error" | "off" | "limit";
+  reason: "question" | "handoff" | "payment" | "error" | "off" | "limit";
   detail: string;
 };
 
@@ -127,6 +165,12 @@ export type Message<T = unknown> = {
   voice: boolean;
   /** Product cards the AI attached to its reply. */
   products?: ProductCard[];
+  /** Bank details card the AI attached when the customer was ready to pay. */
+  payment?: BankAccount[];
+  /** A file the customer sent, e.g. proof of payment. Fetched through the API, never public. */
+  attachment?: Attachment;
+  /** What the AI read on a receipt. What the customer claims, not proof of payment. */
+  receipt?: ReceiptReading | null;
   createdAt: T;
 };
 export type Whisper<T = unknown> = { text: string; used: boolean; createdAt: T };
@@ -142,6 +186,22 @@ export type Contact<T = unknown> = {
   lastSeenAt: T;
 };
 
+export type Attachment = { kind: "image" | "pdf"; name: string; path: string };
+
+export const receiptReadingSchema = z.object({
+  isReceipt: z
+    .boolean()
+    .describe("True only if this is a bank transfer receipt, payment confirmation or deposit slip"),
+  amount: z.number().nullable().describe("Amount paid in naira as a plain number"),
+  sender: z.string().nullable().describe("Name of the person or account that sent the money"),
+  recipient: z.string().nullable().describe("Account name the money was sent to"),
+  recipientAccount: z.string().nullable().describe("Account number or bank the money was sent to"),
+  date: z.string().nullable().describe("Date and time of the payment as shown"),
+  reference: z.string().nullable().describe("Transaction reference or session ID"),
+  status: z.string().nullable().describe("Status shown, e.g. Successful, Pending, Failed"),
+});
+export type ReceiptReading = z.infer<typeof receiptReadingSchema>;
+
 export type PublicBusiness = Pick<Business, "name" | "assistantName" | "greeting">;
 
 /** A product read from a menu, price list, brochure or questionnaire. */
@@ -153,6 +213,17 @@ export const extractedProductSchema = z.object({
   available: z.boolean().describe("False only if the document says it is out of stock or unavailable"),
 });
 export type ExtractedProduct = z.infer<typeof extractedProductSchema>;
+
+/** A store location read from an uploaded file. */
+export const extractedLocationSchema = z.object({
+  name: z.string().describe("Branch or store name, e.g. 'Ikeja branch', or empty"),
+  state: z.enum(NIGERIAN_STATES).nullable().describe("Nigerian state the address is in"),
+  address: z.string().describe("Full street address as written"),
+  phones: z.array(z.string()).describe("Phone numbers for this location, as written"),
+  email: z.string().describe("Email for this location, or empty"),
+});
+export type ExtractedLocation = z.infer<typeof extractedLocationSchema>;
+export const locationListSchema = z.object({ locations: z.array(extractedLocationSchema) });
 
 /** What the AI could read from an uploaded business questionnaire. Empty means "not found". */
 export const questionnaireSchema = z.object({
@@ -167,6 +238,7 @@ export const questionnaireSchema = z.object({
   tone: z.enum(["friendly", "professional", "playful"]).nullable().describe("Only if the form says"),
   products: z.array(extractedProductSchema),
   faqs: z.array(z.object({ question: z.string(), answer: z.string() })),
+  locations: z.array(extractedLocationSchema).describe("Shops, branches or pickup points with an address"),
   instructions: z
     .array(z.string())
     .describe(

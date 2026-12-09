@@ -1,7 +1,7 @@
 "use client";
 
 import type { Timestamp } from "firebase/firestore";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button, ErrorNote } from "@/components/ui";
 import { errorText } from "@/lib/client/firebase";
 import type { WithId } from "@/lib/client/live";
@@ -55,27 +55,24 @@ export function ProductReview({
   source: string;
   onDone: (message: string) => void;
 }) {
-  const [rows] = useState(() => buildRows(found, existing));
-  const [picked, setPicked] = useState(
-    () => new Set(rows.flatMap((row, i) => (!row.match || row.change.length ? [i] : []))),
-  );
+  // Recomputed as the live product list arrives or changes, so matching never uses a stale list.
+  const rows = useMemo(() => buildRows(found, existing), [found, existing]);
+  // Only the owner's own ticks are stored; everything else follows the default for its row.
+  const [ticks, setTicks] = useState<Map<string, boolean>>(new Map());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const toggle = (i: number) =>
-    setPicked((current) => {
-      const next = new Set(current);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
+  const isPicked = (row: Row) =>
+    ticks.get(key(row.item.name)) ?? (!row.match || row.change.length > 0);
+  const picked = rows.filter(isPicked);
+  const toggle = (row: Row) =>
+    setTicks((current) => new Map(current).set(key(row.item.name), !isPicked(row)));
 
   async function save() {
     setBusy(true);
     setError("");
     try {
-      const items = [...picked].map((i) => {
-        const { item, match } = rows[i];
+      const items = picked.map(({ item, match }) => {
         // Keep stored text the file didn't mention rather than blanking it.
         return match
           ? {
@@ -116,14 +113,16 @@ export function ProductReview({
         </p>
       </div>
       <ul className="max-h-[28rem] divide-y divide-line overflow-y-auto rounded-lg border border-line">
-        {rows.map(({ item, match, change }, i) => (
-          <li key={i}>
+        {rows.map((row) => {
+          const { item, match, change } = row;
+          return (
+          <li key={key(item.name)}>
             <label className="flex cursor-pointer items-start gap-3 p-3 hover:bg-panel">
               <input
                 type="checkbox"
                 className="mt-1 size-4 accent-brand"
-                checked={picked.has(i)}
-                onChange={() => toggle(i)}
+                checked={isPicked(row)}
+                onChange={() => toggle(row)}
               />
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -148,12 +147,13 @@ export function ProductReview({
               </span>
             </label>
           </li>
-        ))}
+          );
+        })}
       </ul>
       <ErrorNote>{error}</ErrorNote>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={save} disabled={busy || picked.size === 0}>
-          {busy ? "Saving…" : `Save ${picked.size} product${picked.size === 1 ? "" : "s"}`}
+        <Button onClick={save} disabled={busy || picked.length === 0}>
+          {busy ? "Saving…" : `Save ${picked.length} product${picked.length === 1 ? "" : "s"}`}
         </Button>
         <Button variant="ghost" disabled={busy} onClick={() => onDone("")}>
           Cancel

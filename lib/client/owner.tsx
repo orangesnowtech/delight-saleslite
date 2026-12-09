@@ -2,7 +2,7 @@
 
 import { onAuthStateChanged, type User } from "firebase/auth";
 import { createContext, useContext, useEffect, useState } from "react";
-import type { Business, ConversationAction } from "@/lib/types";
+import { withDefaults, type Business, type ConversationAction } from "@/lib/types";
 import { apiFetch, ownerClient } from "./firebase";
 import { useLiveDoc } from "./live";
 
@@ -29,7 +29,8 @@ export function useBusiness(user: User | null | undefined) {
   const business = useLiveDoc<Business>(bid ? `businesses/${bid}` : null);
   return {
     bid,
-    business: business.data ?? null,
+    // Older businesses don't store newer fields; fill in their defaults.
+    business: business.data ? withDefaults(business.data) : null,
     /** Signed in, but hasn't created a business yet. */
     isNew: owner.data === null,
     error: owner.error ?? business.error,

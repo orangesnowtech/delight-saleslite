@@ -18,6 +18,7 @@ import {
   type Settings,
 } from "@/lib/types";
 import { ProductReview } from "../products/review";
+import { BankAccounts, Locations, mergeLocations } from "./sections";
 
 const DETAILS = [
   ["about", "What do you sell, and to whom?", "Phones and accessories, UK-used and brand new…", 1500],
@@ -71,10 +72,14 @@ function applyQuestionnaire(form: Settings, q: Questionnaire) {
   }
   next.faqs = faqs.slice(0, 60);
 
+  const { locations, added: newLocations } = mergeLocations(form.locations, q.locations);
+  next.locations = locations;
+
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const parts = [
     ...(filled.length ? [filled.join(", ")] : []),
     ...(q.faqs.length ? [count(q.faqs.length, "question")] : []),
+    ...(newLocations ? [count(newLocations, "store location")] : []),
   ];
   return { next, summary: parts.join("; ") };
 }
@@ -256,7 +261,16 @@ export function Setup() {
     event.preventDefault();
     setError("");
     const parsed = settingsSchema.safeParse(form);
-    if (!parsed.success) return setError(parsed.error.issues[0].message);
+    if (!parsed.success) {
+      const [issue] = parsed.error.issues;
+      const [list, index] = issue.path;
+      const where =
+        list === "locations" ? `Store location ${Number(index) + 1}: `
+        : list === "bankAccounts" ? `Bank account ${Number(index) + 1}: `
+        : list === "faqs" ? `Question ${Number(index) + 1}: `
+        : "";
+      return setError(where + issue.message);
+    }
     setStatus("saving");
     try {
       await ownerApi("PUT", `/api/businesses/${bid}`, parsed.data);
@@ -395,6 +409,13 @@ export function Setup() {
           Add question
         </Button>
       </section>
+
+      <Locations bid={bid} locations={form.locations} onChange={(locations) => update({ locations })} />
+
+      <BankAccounts
+        accounts={form.bankAccounts}
+        onChange={(bankAccounts) => update({ bankAccounts })}
+      />
 
       <section className="space-y-4">
         <h2 className="text-lg font-bold">Personality</h2>

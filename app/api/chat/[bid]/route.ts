@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { transcribe } from "@/lib/server/ai";
+import { readReceipt, transcribe } from "@/lib/server/ai";
 import { receiveMessage } from "@/lib/server/engine";
 import { refs } from "@/lib/server/firebase";
+import { MAX_RECEIPT_BYTES, storeReceipt } from "@/lib/server/receipts";
 import { HttpError, requireUser, respond, safeId } from "@/lib/server/http";
 import { admitMessage, consumeAiCall } from "@/lib/server/limits";
-import type { Business, PublicBusiness } from "@/lib/types";
+import type { Business, PublicBusiness, ReceiptReading } from "@/lib/types";
 
 type Context = RouteContext<"/api/chat/[bid]">;
 
@@ -42,7 +43,7 @@ export function POST(request: Request, { params }: Context) {
     const { bid } = await params;
     const visitor = await requireUser(request);
     const length = Number(request.headers.get("content-length"));
-    if (!length || length > MAX_AUDIO_BYTES + 64 * 1024) {
+    if (!length || length > MAX_RECEIPT_BYTES + 64 * 1024) {
       throw new HttpError(413, "That message is too big");
     }
     await getBusiness(bid);
@@ -56,13 +57,61 @@ export function POST(request: Request, { params }: Context) {
       id: form.get("id"),
       text: form.get("text") ?? "",
     });
+    const file = form.get("receipt");
+    if (file instanceof File) {
+      // A retry of a file already stored: don't store or read it twice.
+      if ((await refs.messages(bid, cid).doc(id).get()).exists) return;
+      const { attachment, receipt } = await receiveFile(bid, cid, id, file);
+      await receiveMessage({
+        bid,
+        cid,
+        channel: "web",
+        messageId: id,
+        text: text || (attachment.kind === "pdf" ? "📎 Sent a PDF" : "📎 Sent a photo"),
+        voice: false,
+        attachment,
+        receipt,
+      });
+      return;
+    }
+
     const audio = form.get("audio");
     const voice = audio instanceof File;
+    if (voice && audio.size > MAX_AUDIO_BYTES) throw new HttpError(413, "That voice note is too long");
     const content = voice ? await transcribeNote(bid, audio) : text;
     if (!content) throw new HttpError(400, "Please type a message");
 
     await receiveMessage({ bid, cid, channel: "web", messageId: id, text: content, voice });
   });
+}
+
+const FILE_TYPES: Record<string, string> = {
+  "application/pdf": "application/pdf",
+  "image/jpeg": "image/jpeg",
+  "image/png": "image/png",
+  "image/webp": "image/webp",
+  "image/heic": "image/heic",
+  "image/heif": "image/heif",
+};
+
+async function receiveFile(bid: string, cid: string, id: string, file: File) {
+  const mimeType = FILE_TYPES[file.type.split(";")[0]] ?? (/\.pdf$/i.test(file.name) ? "application/pdf" : "");
+  if (!mimeType) throw new HttpError(415, "Send a screenshot, photo or PDF of the receipt.");
+  if (file.size > MAX_RECEIPT_BYTES) throw new HttpError(413, "That file is too big. Send one under 8 MB.");
+  const { attachment, stored } = await storeReceipt(bid, cid, id, {
+    data: Buffer.from(await file.arrayBuffer()),
+    mimeType,
+    name: file.name,
+  });
+  // Reading it is a convenience for the owner; the file is kept even if this fails.
+  let receipt: ReceiptReading | null = null;
+  if (await consumeAiCall(bid)) {
+    receipt = await readReceipt(stored).catch((error) => {
+      console.error("Receipt reading failed", { bid }, error);
+      return null;
+    });
+  }
+  return { attachment, receipt };
 }
 
 async function transcribeNote(bid: string, audio: File): Promise<string> {

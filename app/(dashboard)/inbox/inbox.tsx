@@ -117,7 +117,9 @@ export function Inbox() {
                     {STAGE_LABEL[c.lead.stage]}
                   </span>
                   {c.attention && (
-                    <span className="rounded bg-brand px-1.5 py-0.5 text-white">Needs you</span>
+                    <span className="rounded bg-brand px-1.5 py-0.5 text-white">
+                      {c.attention.reason === "payment" ? "Check payment" : "Needs you"}
+                    </span>
                   )}
                   {c.mode === "human" && (
                     <span className="rounded bg-ink px-1.5 py-0.5 text-white">You&apos;re on</span>

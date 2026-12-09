@@ -6,12 +6,25 @@ import { useParams } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { apiFetch, errorText, visitorClient } from "@/lib/client/firebase";
 import type { Message, PublicBusiness } from "@/lib/types";
+import { AttachmentView } from "@/components/attachment-view";
+import { PaymentCard } from "@/components/payment-card";
 import { ProductCards } from "@/components/product-cards";
+import { shrinkPhoto } from "@/lib/client/image";
 import { useRecorder } from "./use-recorder";
 
-type Sent = Pick<Message, "author" | "text" | "voice" | "products"> & { id: string };
+type Sent = Pick<Message, "author" | "text" | "voice" | "products" | "payment" | "attachment"> & {
+  id: string;
+};
 /** Shown immediately, until the stored message with the same id arrives. */
-type Pending = { id: string; text: string; audio: Blob | null; error: string };
+type Pending = {
+  id: string;
+  text: string;
+  audio: Blob | null;
+  file: { blob: Blob; name: string } | null;
+  error: string;
+};
+
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 export function Chat() {
   const { bid } = useParams<{ bid: string }>();
@@ -77,7 +90,8 @@ export function Chat() {
       const form = new FormData();
       // Reusing the id on retry means a message can never be stored twice.
       form.set("id", message.id);
-      if (message.audio) form.set("audio", message.audio, "voice-note");
+      if (message.file) form.set("receipt", message.file.blob, message.file.name);
+      else if (message.audio) form.set("audio", message.audio, "voice-note");
       else form.set("text", message.text);
       await apiFetch(visitorClient().auth, `/api/chat/${bid}`, { method: "POST", form });
     } catch (error) {
@@ -90,15 +104,35 @@ export function Chat() {
   }
 
   const recorder = useRecorder((audio) =>
-    deliver({ id: crypto.randomUUID(), text: "Voice note", audio, error: "" }),
+    deliver({ id: crypto.randomUUID(), text: "Voice note", audio, file: null, error: "" }),
   );
+  const [fileError, setFileError] = useState("");
+
+  async function attach(file: File | undefined) {
+    if (!file || !ready) return;
+    setFileError("");
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    if (!isPdf && !file.type.startsWith("image/")) {
+      return setFileError("Send a screenshot, photo or PDF of your receipt.");
+    }
+    // Photos shrink a lot without losing legibility; PDFs are sent as they are.
+    const blob = isPdf ? file : await shrinkPhoto(file);
+    if (blob.size > MAX_FILE_BYTES) return setFileError("That file is too big. Send one under 8 MB.");
+    deliver({
+      id: crypto.randomUUID(),
+      text: isPdf ? "📎 Sending PDF…" : "📎 Sending photo…",
+      audio: null,
+      file: { blob, name: isPdf ? file.name : file.name.replace(/\.\w+$/, "") + ".jpg" },
+      error: "",
+    });
+  }
 
   function submit(event?: FormEvent) {
     event?.preventDefault();
     const value = text.trim();
     if (!value || !ready) return;
     setText("");
-    deliver({ id: crypto.randomUUID(), text: value, audio: null, error: "" });
+    deliver({ id: crypto.randomUUID(), text: value, audio: null, file: null, error: "" });
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -124,8 +158,20 @@ export function Chat() {
         {business.greeting && <Bubble mine={false} text={business.greeting} />}
         {messages.map((m) => (
           <div key={m.id} className="space-y-2">
-            <Bubble mine={m.author === "customer"} text={m.text} voice={m.voice} />
+            {m.attachment ? (
+              <div className="ml-auto w-fit max-w-[85%] rounded-2xl bg-brand p-2 text-white">
+                <AttachmentView
+                  auth={visitorClient().auth}
+                  url={`/api/chat/${encodeURIComponent(bid)}/files/${m.id}`}
+                  attachment={m.attachment}
+                  light
+                />
+              </div>
+            ) : (
+              <Bubble mine={m.author === "customer"} text={m.text} voice={m.voice} />
+            )}
             {m.products?.length ? <ProductCards products={m.products} /> : null}
+            {m.payment?.length ? <PaymentCard accounts={m.payment} /> : null}
           </div>
         ))}
         {unsent.map((p) => (
@@ -146,9 +192,9 @@ export function Chat() {
       </div>
 
       <form onSubmit={submit} className="space-y-1 border-t border-line p-3">
-        {recorder.error && (
+        {(recorder.error || fileError) && (
           <p role="alert" className="text-xs text-red-700">
-            {recorder.error}
+            {recorder.error || fileError}
           </p>
         )}
         {recorder.recording ? (
@@ -180,7 +226,23 @@ export function Chat() {
                 Send
               </button>
             ) : (
-              <ChatButton label="Voice" onClick={recorder.start} light />
+              <>
+                <label
+                  className={`shrink-0 cursor-pointer rounded-full border border-line px-4 py-2 text-sm font-semibold ${ready ? "" : "pointer-events-none opacity-50"}`}
+                >
+                  Attach
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    className="sr-only"
+                    onChange={(e) => {
+                      void attach(e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <ChatButton label="Voice" onClick={recorder.start} light />
+              </>
             )}
           </div>
         )}

@@ -37,6 +37,8 @@ export function POST(request: Request) {
       tone: "friendly",
       // Off until the owner has filled in the template.
       assistantOn: false,
+      bankAccounts: [],
+      locations: [],
       faqs: [],
     };
     const ownerRef = db().collection("owners").doc(user.uid);

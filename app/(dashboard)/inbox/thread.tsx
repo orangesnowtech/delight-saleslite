@@ -2,9 +2,12 @@
 
 import type { Timestamp } from "firebase/firestore";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { AttachmentView } from "@/components/attachment-view";
+import { PaymentCard } from "@/components/payment-card";
 import { ProductCards } from "@/components/product-cards";
+import { formatPrice } from "@/lib/money";
 import { Button, ErrorNote, inputClass } from "@/components/ui";
-import { errorText } from "@/lib/client/firebase";
+import { errorText, ownerClient } from "@/lib/client/firebase";
 import { timeLabel, useLiveList, type WithId } from "@/lib/client/live";
 import { act, useOwner } from "@/lib/client/owner";
 import {
@@ -12,6 +15,7 @@ import {
   type Conversation,
   type ConversationAction,
   type Message,
+  type ReceiptReading,
   type Whisper,
 } from "@/lib/types";
 
@@ -104,7 +108,8 @@ export function Thread({
         {attention && (
           <div className="flex items-start gap-3 bg-brand px-4 py-2 text-sm text-white">
             <p className="flex-1">
-              <strong>Needs you:</strong> {attention.detail}
+              <strong>{attention.reason === "payment" ? "Check payment:" : "Needs you:"}</strong>{" "}
+              {attention.detail}
             </p>
             <button
               type="button"
@@ -119,7 +124,7 @@ export function Thread({
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-panel p-4" aria-live="polite">
           <ErrorNote>{messages.error ?? whispers.error}</ErrorNote>
           {entries.map((entry) => (
-            <Bubble key={entry.id} entry={entry} />
+            <Bubble key={entry.id} entry={entry} filesPath={`/api/businesses/${bid}/conversations/${conversation.id}/files`} />
           ))}
           {thinking && <p className="text-right text-xs text-neutral-500">AI is replying…</p>}
           <div ref={bottom} />
@@ -167,7 +172,38 @@ export function Thread({
   );
 }
 
-function Bubble({ entry }: { entry: Entry }) {
+function ReceiptNote({ receipt }: { receipt: ReceiptReading | null | undefined }) {
+  if (!receipt) return <p className="mt-1 text-xs text-neutral-500">We couldn&apos;t read this file.</p>;
+  if (!receipt.isReceipt) {
+    return <p className="mt-1 text-xs text-neutral-500">This doesn&apos;t look like a payment receipt.</p>;
+  }
+  const rows: [string, string | null][] = [
+    ["Amount", receipt.amount === null ? null : formatPrice(receipt.amount)],
+    ["From", receipt.sender],
+    ["To", [receipt.recipient, receipt.recipientAccount].filter(Boolean).join(" · ") || null],
+    ["Date", receipt.date],
+    ["Reference", receipt.reference],
+    ["Status", receipt.status],
+  ];
+  return (
+    <div className="mt-2 rounded-lg bg-panel p-2 text-xs">
+      <p className="font-semibold">What the receipt says</p>
+      <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        {rows
+          .filter(([, value]) => value)
+          .map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-neutral-500">{label}</dt>
+              <dd className="break-words">{value}</dd>
+            </div>
+          ))}
+      </dl>
+      <p className="mt-1 font-semibold text-brand">Receipts can be faked. Check your bank app before releasing the order.</p>
+    </div>
+  );
+}
+
+function Bubble({ entry, filesPath }: { entry: Entry; filesPath: string }) {
   if (entry.kind === "whisper") {
     return (
       <div className="ml-auto max-w-[80%] rounded-xl border border-dashed border-amber-400 bg-whisper px-3 py-2 text-sm">
@@ -187,7 +223,23 @@ function Bubble({ entry }: { entry: Entry }) {
           : `ml-auto text-white ${entry.author === "ai" ? "bg-ink" : "bg-brand-dark"}`
       }`}
     >
-      <p className="whitespace-pre-wrap break-words">{entry.text}</p>
+      {entry.attachment ? (
+        <>
+          <AttachmentView
+            auth={ownerClient().auth}
+            url={`${filesPath}/${entry.id}`}
+            attachment={entry.attachment}
+          />
+          <ReceiptNote receipt={entry.receipt} />
+        </>
+      ) : (
+        <p className="whitespace-pre-wrap break-words">{entry.text}</p>
+      )}
+      {entry.payment?.length ? (
+        <div className="mt-2">
+          <PaymentCard accounts={entry.payment} />
+        </div>
+      ) : null}
       {entry.products?.length ? (
         <div className="mt-2">
           <ProductCards products={entry.products} />
