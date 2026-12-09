@@ -111,3 +111,26 @@ export type Contact<T = unknown> = {
 };
 
 export type PublicBusiness = Pick<Business, "name" | "assistantName" | "greeting">;
+
+/** What the AI could read from an uploaded business questionnaire. Empty means "not found". */
+export const questionnaireSchema = z.object({
+  name: z.string().describe("Business name"),
+  about: z.string().describe("What they sell and to whom"),
+  location: z.string().describe("Address or area, and how to find them"),
+  hours: z.string().describe("Opening days and times"),
+  delivery: z.string().describe("Delivery areas, fees and timelines"),
+  payment: z.string().describe("Accepted payment methods and when payment is due"),
+  assistantName: z.string().describe("Name for the AI assistant, only if the form gives one"),
+  greeting: z.string().describe("Welcome message for customers, only if the form gives one"),
+  tone: z.enum(["friendly", "professional", "playful"]).nullable().describe("Only if the form says"),
+  products: z.array(
+    z.object({
+      name: z.string(),
+      price: z.number().nullable().describe("In naira as a plain number; null if not stated"),
+      details: z.string().describe("Variants, condition, colours, warranty, sizes"),
+      available: z.boolean().describe("False only if the form says it is out of stock"),
+    }),
+  ),
+  faqs: z.array(z.object({ question: z.string(), answer: z.string() })),
+});
+export type Questionnaire = z.infer<typeof questionnaireSchema>;

@@ -9,6 +9,7 @@ import {
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
+import { PasswordInput } from "@/components/password-input";
 import { Button, ErrorNote, Field, inputClass, Logo } from "@/components/ui";
 import { ownerClient } from "@/lib/client/firebase";
 import { useUser } from "@/lib/client/owner";
@@ -89,12 +90,10 @@ export function LoginForm() {
           />
         </Field>
         <Field label="Password">
-          <input
-            type="password"
+          <PasswordInput
             required
             minLength={6}
             autoComplete={isNew ? "new-password" : "current-password"}
-            className={inputClass}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
